@@ -19,8 +19,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with: {python-version: '3.12'}
       # The two pretrained checkpoints are downloaded from the PyTorch project, checked against
       # the SHA-256 values pinned in .github/checkpoints.sha256 and kept only in the Actions cache,
@@ -81,15 +81,15 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with: {python-version: '3.12'}
       - run: pip install -e '.[dev]'
       - run: python -m pytest tests/test_recovered_upgrade.py tests/test_recovery_delivery.py tests/test_analysis_reaper.py tests/test_smtp_child.py
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       # Node.js 24 LTS (supported until 2028-04-30). Node.js 20 reached end of life on 2026-04-30.
       - uses: actions/setup-node@v4
         with: {node-version: 24}
