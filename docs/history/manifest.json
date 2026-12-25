@@ -1,0 +1,150 @@
+{
+  "backend/tests/test_account_api.py": {
+    "source": "054d91d63fee9fd7@v2",
+    "time": "2026-12-05T18:07:05.462Z",
+    "sha256": "d96d1e76f674e728d8e031cf1f89f6f76637f98cde638141f59b4d43ab0c2b4e",
+    "working_sha256": "131571080df82bb1f250885224614921860c49b47819a85025717a875647bdfc",
+    "functions": [
+      "test_preferences_have_defaults_and_can_be_saved",
+      "test_browsers_are_described_coarsely",
+      "test_sessions_can_be_listed_and_revoked",
+      "test_the_security_log_lists_the_users_own_events",
+      "test_storage_usage_counts_the_workspace",
+      "test_deleting_the_account_removes_everything_it_owns",
+      "test_the_dashboard_counts_the_workspace",
+      "test_notifications_follow_preferences_and_can_be_marked_read"
+    ]
+  },
+  "backend/tests/test_analysis_results_api.py": {
+    "source": "998e69b6a2c6e8e0@v2",
+    "time": "2026-12-05T18:07:05.462Z",
+    "sha256": "da2c44873f1dcee31cbc3572d48697b2d916710598ca99d48d144247cb422a98",
+    "working_sha256": "da2c44873f1dcee31cbc3572d48697b2d916710598ca99d48d144247cb422a98",
+    "functions": [
+      "test_annotated_images_draw_the_boxes",
+      "test_exports_hold_every_stored_result",
+      "test_csv_cells_cannot_start_a_formula",
+      "test_results_are_not_ready_before_success",
+      "test_another_workspace_cannot_read_results",
+      "test_a_finished_analysis_can_be_retried",
+      "test_the_list_filters_by_status_task_and_name",
+      "test_a_model_of_another_task_is_refused",
+      "test_a_real_model_needs_a_worker_that_can_serve_it",
+      "test_a_live_worker_does_not_serve_analyses",
+      "test_real_models_are_accepted_while_a_worker_reports_them",
+      "test_input_kinds_and_profiles_are_checked"
+    ]
+  },
+  "backend/tests/test_anomaly_profiles_api.py": {
+    "source": "a6b5e09d2a13f7c9@v2",
+    "time": "2026-12-05T18:07:05.462Z",
+    "sha256": "252afc2da4a0f1631f3a9b5ee2c9fbda05ade9379c779dbccf584c3daec68728",
+    "working_sha256": "252afc2da4a0f1631f3a9b5ee2c9fbda05ade9379c779dbccf584c3daec68728",
+    "functions": [
+      "test_without_a_worker_no_profile_is_created",
+      "test_a_profile_is_created_with_a_queued_fit",
+      "test_reference_images_must_be_two_of_this_workspaces_images",
+      "test_request_shapes_are_validated",
+      "test_a_profile_lifecycle",
+      "test_a_ready_profile_takes_threshold_changes_and_analyses"
+    ]
+  },
+  "backend/tests/test_live.py": {
+    "source": "c7ad9abf370a1de6@v2",
+    "time": "2026-12-05T18:07:05.462Z",
+    "sha256": "1b9758e643d173eba0248050ea77699ff23db561ff1013ee3d4ef54daedc003b",
+    "working_sha256": "3c3b035f2d12ab58a9ede871d1f9f7b4129fe72ebcbb44a89b194012fb83ec31",
+    "functions": [
+      "test_messages_round_trip_with_a_binary_payload",
+      "test_malformed_messages_are_refused",
+      "test_oversized_headers_are_never_encoded",
+      "test_client_frames_carry_a_sequence_number",
+      "test_image_signatures",
+      "test_websocket_origin_must_be_exactly_an_allowed_one",
+      "test_a_live_worker_is_chosen_only_if_it_can_serve_the_model",
+      "test_workers_with_the_model_loaded_then_fewer_sessions_are_preferred",
+      "test_open_loads_the_model_once_and_frames_are_detected",
+      "test_a_frame_may_change_the_threshold",
+      "test_unusable_frames_never_reach_the_model",
+      "test_pixel_limit_is_checked_before_decoding",
+      "test_unknown_models_and_sessions",
+      "test_real_models_without_weights_fail_to_load",
+      "test_idle_sessions_are_forgotten",
+      "test_tracking_needs_the_ml_packages",
+      "test_worker_loop_replies_on_the_session_list",
+      "test_live_worker_health_check",
+      "test_a_foreign_origin_is_refused_at_the_handshake",
+      "test_without_a_session_the_socket_is_closed_with_401",
+      "test_bad_starts_are_refused_with_a_reason",
+      "test_without_a_live_worker_even_the_fake_is_offline",
+      "test_a_live_session_detects_frames_and_records_measurements",
+      "test_frames_arriving_while_one_is_processed_replace_it",
+      "test_unusable_frames_are_reported_and_the_session_continues",
+      "test_sessions_per_user_are_limited",
+      "test_idle_sessions_end",
+      "test_a_revoked_sign_in_ends_the_session",
+      "test_a_worker_that_stops_answering_ends_the_session",
+      "test_the_model_lab_shows_live_availability_from_live_workers",
+      "test_tracking_counts_unique_objects"
+    ]
+  },
+  "backend/tests/test_media_video_api.py": {
+    "source": "974b8e61436ee9aa@v2",
+    "time": "2026-12-05T18:07:05.462Z",
+    "sha256": "3e68ef6cf02913214cf7f4bfee8378a23ecdba3d64c18c76fde1548aa76ccb9c",
+    "working_sha256": "3e68ef6cf02913214cf7f4bfee8378a23ecdba3d64c18c76fde1548aa76ccb9c",
+    "functions": [
+      "test_an_mp4_is_inspected_and_its_metadata_removed",
+      "test_a_quicktime_movie_without_audio",
+      "test_the_same_video_twice_is_stored_once",
+      "test_ranges_let_a_player_seek",
+      "test_broken_videos_are_refused",
+      "test_the_video_size_limit",
+      "test_media_can_be_filtered_by_kind",
+      "test_a_video_analysis_is_queued_on_the_long_queue",
+      "test_deleting_a_video_removes_its_file"
+    ]
+  },
+  "backend/tests/test_model_catalog_api.py": {
+    "source": "1ee00941085b6f6c@v2",
+    "time": "2026-12-05T18:07:05.462Z",
+    "sha256": "e8c2bb31f891e2a994513263113b189e356fbdaf1988ec2c6bc5e6d9638fb8d8",
+    "working_sha256": "e8c2bb31f891e2a994513263113b189e356fbdaf1988ec2c6bc5e6d9638fb8d8",
+    "functions": [
+      "test_the_catalogue_lists_every_model_with_its_card",
+      "test_availability_follows_the_worker_report",
+      "test_one_good_worker_is_enough",
+      "test_a_model_page_has_its_classes_and_measured_usage",
+      "test_worker_health_shows_workers_without_naming_hosts",
+      "test_the_catalogue_needs_a_session"
+    ]
+  },
+  "backend/tests/test_password_reset_api.py": {
+    "source": "48a0956523ed896e@v2",
+    "time": "2026-12-05T18:07:05.462Z",
+    "sha256": "472baabb86a6f7a5035d5c4127c504ac2e73ff4c04e2d3a85fbeed16d3b6a398",
+    "working_sha256": "061e712b561953faae3b0a13961c06ad5510d9bb00b572b1a2192e1546f1039d",
+    "functions": [
+      "test_the_request_answers_alike_for_every_address",
+      "test_a_reset_replaces_the_password_and_signs_everyone_out",
+      "test_expired_unknown_and_malformed_tokens_are_refused",
+      "test_the_new_password_must_meet_the_policy",
+      "test_reset_requests_need_an_allowed_origin"
+    ]
+  },
+  "backend/tests/test_performance_api.py": {
+    "source": "bcc1a8486702e5c9@v2",
+    "time": "2026-12-05T18:07:05.462Z",
+    "sha256": "c259a216159687bdbe18b855a492ec6082ecd8550139019678cf75b6533b0745",
+    "working_sha256": "c259a216159687bdbe18b855a492ec6082ecd8550139019678cf75b6533b0745",
+    "functions": [
+      "test_the_summary_is_computed_from_the_rows",
+      "test_workspaces_see_only_their_own_measurements",
+      "test_the_time_series",
+      "test_measurements_are_paged_newest_first",
+      "test_the_csv_export",
+      "test_bad_filters_are_refused",
+      "test_a_real_job_records_one_measurement"
+    ]
+  }
+}

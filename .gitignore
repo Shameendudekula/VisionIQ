@@ -1,0 +1,68 @@
+# ── Secrets & local configuration ─────────────────────────────
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# ── Backups and archives ──────────────────────────────────────
+# Project backups can contain the files above; keep them outside the repository. The
+# pre-commit hook `forbid-secrets-and-archives` also refuses them if they are force-added.
+/VisionIQ-backups/
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.bundle
+
+# ── Runtime data (never commit user media, models or datasets) ─
+var/
+media/
+!backend/src/visioniq/modules/media/
+datasets/
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.engine
+# Experimental classifier build outputs (docs/experimental-classifier.md)
+generated-regions-*.data
+*.npz
+
+# ── Python ────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# ── Node / Next.js ────────────────────────────────────────────
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+coverage/
+playwright-report/
+test-results/
+blob-report/
+.playwright/
+
+.qa/
+
+# ── Editors & OS ──────────────────────────────────────────────
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp

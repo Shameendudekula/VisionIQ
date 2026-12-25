@@ -1,0 +1,45 @@
+# Install once with:  pip install pre-commit && pre-commit install
+# Run on everything:  pre-commit run --all-files
+# Frontend lint and type checks run in CI and via npm scripts (see docs/testing.md).
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: ["--fix=lf"]
+      - id: trailing-whitespace
+        args: ["--markdown-linebreak-ext=md"]
+
+  # A second barrier behind .gitignore, for files added with `git add -f`. Keep the pattern in
+  # step with backend/tests/test_repository_hygiene.py.
+  - repo: local
+    hooks:
+      - id: forbid-secrets-and-archives
+        name: forbid environment files, private keys and archives
+        language: fail
+        entry: >-
+          Never commit environment files, private keys or archives (backups can contain
+          credentials). Unstage with: git restore --staged <file>
+        files: (^|/)\.env$|(^|/)\.env\.(?!example$)[^/]+$|\.(pem|key|p12|pfx|tar|tgz|zip|bundle)$|\.tar\.gz$|(^|/)VisionIQ-backups/
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.5
+    hooks:
+      - id: ruff-check
+        args: ["--fix"]
+        files: ^backend/
+      - id: ruff-format
+        files: ^backend/
+
+  - repo: https://github.com/python-jsonschema/check-jsonschema
+    rev: 0.39.0
+    hooks:
+      - id: check-github-workflows
+      - id: check-compose-spec

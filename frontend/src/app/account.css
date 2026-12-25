@@ -1,0 +1,170 @@
+/* Account screens have a consistent palette, independent of the last user's theme. */
+.account-view {
+  --ink: #102a2a;
+  --subtle: #516563;
+  --link: #007360;
+  color-scheme: light;
+  display: grid;
+  min-height: 100vh;
+  min-height: 100svh;
+  grid-template-columns: 51% 49%;
+  background: #fbfcfb;
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.viq-wordmark {
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -1.1px;
+  line-height: 1;
+}
+.viq-wordmark > span:first-child {
+  display: grid; place-items: center;
+  height: 39px; width: 39px;
+  margin-right: 11px;
+  color: #042628; background: #66efc9;
+  border-radius: 12px;
+}
+.viq-wordmark > span:last-child {color:#66efc9}
+.account-art {
+  position: relative; isolation: isolate; overflow: hidden;
+  display: flex; flex-direction: column; justify-content: space-between;
+  align-items: flex-start;
+  padding: clamp(32px,6.1vh,84px) clamp(36px,5.25vw,120px) clamp(44px,8.5vh,125px);
+  color: white; background:
+    radial-gradient(ellipse at 42% 42%,#09453f99,transparent 58%),
+    radial-gradient(ellipse at 86% 76%,#092839,transparent 65%), #041417;
+}
+.account-art::before {
+  content: ""; position: absolute; inset: 0; z-index: -2;
+  background: linear-gradient(90deg, #7aecd00d 1px, transparent 1px),
+    linear-gradient(#7aecd00d 1px, transparent 1px);
+  background-size: 52px 52px;
+  mask-image: radial-gradient(ellipse at 50% 42%,black,transparent 78%);
+}
+.optical-field {
+  position: relative; width: 100%; aspect-ratio: 5 / 3;
+  pointer-events: none; isolation: isolate;
+  background: radial-gradient(ellipse closest-side,#28fed218, transparent);
+}
+.optical-field canvas {
+  display: block; width: 100%; height: 100%; max-height: none;
+  border-radius: 0; animation: optic-focus 1.1s cubic-bezier(.16,1,.3,1) both;
+}
+.account-art .optical-field {
+  position: absolute; top: 42%; left: 50%; width: min(111%, 103vh);
+  transform: translate(-50%, -50%); z-index: -1;
+}
+.optic-beam {
+  position: absolute; top: 50%; left: 9%; right: 9%; height: 1px;
+  background: linear-gradient(90deg,transparent,#63ffe8,#effffe,#63ffe8,transparent);
+  box-shadow: 0 0 14px #55ffdf; opacity: 0;
+  animation: optical-scan 3.2s ease-in-out .35s;
+}
+@keyframes optical-scan {
+  0%,100% {opacity:0;top:17%}
+  24%,80% {opacity:.55}
+  54% {top:82%;opacity:.18}
+}
+@keyframes optic-focus {from {transform:scale(.92);opacity:0} to {transform:scale(1);opacity:1}}
+.account-caption {
+  margin-top: clamp(340px,51vh,840px);
+  max-width: 610px;
+}
+.account-caption p {
+  display:flex; align-items:center; gap: 12px;
+  font: 600 11px/1.5 ui-monospace, monospace; color: #67edd1;
+  text-transform: uppercase; letter-spacing: .16em;
+}
+.account-caption p::before {content:"";height:1px;width:28px;background:currentColor}
+.account-caption h2 {
+  margin: 15px 0; font-size: clamp(40px, 3.85vw, 72px); font-weight: 600;
+  line-height: 1.06; letter-spacing: -.052em; text-wrap: balance;
+}
+.account-caption em {color:#6bf1cf;font-style:normal;white-space:nowrap}
+.account-caption div {color:#b4caca;font-size:clamp(15px,1.14vw,19px);line-height:1.55;max-width:455px}
+.account-side {display:grid;place-items:center;padding:56px clamp(36px,5vw,120px)}
+.account-body {
+  width: min(100%, 408px); min-width: 0;
+  animation: viq-enter .47s cubic-bezier(.16,1,.3,1) both;
+}
+@keyframes viq-enter {from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.account-body h1 {font-size:clamp(32px,2.85vw,46px);letter-spacing:-.043em;font-weight:650;line-height:1.13}
+.account-description {margin:12px 0 32px;color:var(--subtle);font-size:16px;line-height:1.55}
+.account-body a, .account-recipient button, .account-meta button {
+  color:var(--link);font-weight:600; text-underline-offset:4px;
+}
+.account-body :is(a, .account-meta button, .account-recipient button):hover {text-decoration:underline}
+.account-body :focus-visible {outline:3px solid #009b84;outline-offset:4px}
+.account-form {display:grid;gap:21px}
+.account-field {min-width:0}
+.account-field > div:first-child {
+  display:flex;align-items:center;justify-content:space-between;
+  gap:10px;flex-wrap:wrap;font-size:13px;
+}
+.account-field label {color:var(--ink);font-weight:600;font-size:14px}
+.account-field p {margin-top:8px;font-size:13px;color:var(--subtle)}
+.account-input {
+  margin-top:9px;min-height:54px;padding:0 15px;
+  background:#fff; color:#69817f; border-radius:12px;
+  border:1px solid #cbd6d4; display:flex;gap:12px;align-items:center;
+  transition:border-color .2s,box-shadow .2s;
+}
+.account-input:focus-within {color:var(--link);border-color:#038576;box-shadow:0 0 0 4px #10a7861a}
+.account-input input {background:transparent; min-width:0;flex:1;padding:13px 0; color:var(--ink);font-size:16px}
+.account-input input:focus-visible {outline:none}
+.account-input input::placeholder {color:#70817f}
+.account-reveal {display:grid;place-items:center;height:42px;width:42px;margin-right:-10px;border-radius:8px}
+.account-reveal:hover {background:#f1f8f6;color:var(--link)}
+.account-body .account-action {
+  display:flex;align-items:center;justify-content:center;gap:10px;min-height:54px;
+  border-radius:12px; background:#006e5e;color:white;font-size:16px;font-weight:600;
+  margin-top:5px;box-shadow:0 4px 12px #01533e1a;
+  transition:background .18s, transform .18s,box-shadow .18s;
+}
+.account-body .account-action:hover {background:#005e50;text-decoration:none;box-shadow:0 6px 16px #014d3729}
+.account-action:active:not(:disabled) {transform:scale(.988)}
+.account-action svg {transition:transform .2s}
+.account-action:hover svg {transform:translateX(4px)}
+.account-spinner {animation:account-spin .72s linear infinite}
+@keyframes account-spin {to{transform:rotate(360deg)}}
+.account-switch, .account-meta {text-align:center;line-height:1.6;color:var(--subtle);font-size:15px;margin-top:26px}
+.account-meta {font-size:13px;margin-top:10px}
+.account-error {padding:12px 15px;border-radius:10px;background:#fff0eb;color:#992f20;line-height:1.45}
+.account-error + a {display:inline-block;margin-top:8px}
+.account-local {
+  margin-top:34px;display:grid;grid-template-columns:auto 1fr auto;
+  gap:4px 10px;padding:16px;align-items:start;
+  font-size:13px;background:#edf4f2;border-radius:12px;color:#425b58;
+}
+.account-local strong {color:#244941}
+.account-local p {font-size:12px;line-height:1.5;margin-top:4px}
+.account-local a {font-size:13px}
+.account-recipient {display:flex;align-items:center;justify-content:space-between;gap:10px;
+  flex-wrap:wrap;overflow-wrap:anywhere;padding:16px 0;border-block:1px solid #d5e0dc}
+.account-seal {
+  display:grid;place-items:center;
+  background:#dbf7ed;color:var(--link);width:60px;height:60px;border-radius:20px;
+  margin-bottom:22px;animation:account-check .5s .1s both cubic-bezier(.16,1.5,.4,1);
+}
+@keyframes account-check {from{opacity:0;transform:scale(.6) rotate(-12deg)}to{opacity:1;transform:none}}
+@media(max-width:850px) {
+  .account-view {display:flex;flex-direction:column}
+  .account-art {min-height:130px;padding:30px max(24px,calc((100vw - 408px)/2));justify-content:center}
+  .account-art .optical-field {width:min(66vw,394px);left:82%;top:50%;opacity:.78}
+  .account-art .viq-wordmark {font-size:22px}
+  .account-caption {display:none}
+  .account-side {padding:clamp(32px,7vh,72px) 24px 36px}
+}
+@media(max-width:440px) {
+  .account-local {grid-template-columns:auto 1fr}
+  .account-local a {grid-column:2;padding:4px 0}
+  .account-description {margin-bottom:25px}
+}
+@media(prefers-reduced-motion:reduce) {
+  .account-view *, .optical-field *, .app-frame * {animation:none!important; transition:none!important}
+}

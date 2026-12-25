@@ -1,0 +1,20 @@
+services:
+  frontend:
+    build:
+      args:
+        NEXT_PUBLIC_MAILPIT_PORT: "${MAIL_PORT:-18059}"
+  mailpit:
+    image: axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
+    ports: ["127.0.0.1:${MAIL_PORT:-18059}:8025"]
+    healthcheck:
+      test: ["CMD","/mailpit","readyz"]
+      interval: 10s
+  notifier:
+    depends_on:
+      mailpit: {condition: service_healthy}
+    environment:
+      VISIONIQ_SMTP_HOST: mailpit
+      VISIONIQ_SMTP_PORT: 1025
+      VISIONIQ_SMTP_SECURITY: none
+      VISIONIQ_SMTP_USERNAME: ""
+      VISIONIQ_SMTP_PASSWORD: ""

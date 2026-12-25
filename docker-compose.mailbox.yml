@@ -1,0 +1,16 @@
+# Only for the separate, loopback-only workspace started by scripts/setup_mailbox.py.
+services:
+  notifier:
+    environment:
+      VISIONIQ_EMAIL_FROM: "${VISIONIQ_EMAIL_FROM:?Provide the approved Gmail sender}"
+      VISIONIQ_SMTP_USERNAME: "${VISIONIQ_SMTP_USERNAME:?Provide the Gmail address}"
+      VISIONIQ_SMTP_HOST: smtp.gmail.com
+      VISIONIQ_SMTP_PORT: "465"
+      VISIONIQ_SMTP_SECURITY: ssl
+      VISIONIQ_SMTP_PASSWORD: ""
+      VISIONIQ_SMTP_PASSWORD_FILE: /run/secrets/visioniq_smtp_password
+    secrets:
+      - visioniq_smtp_password
+secrets:
+  visioniq_smtp_password:
+    file: "${VISIONIQ_SMTP_PASSWORD_FILE:?Supply the dedicated app password file path}"

@@ -1,0 +1,29 @@
+# Use with docker-compose.yml behind the existing same-origin TLS proxy.
+# Keep the development override (Mailpit) out of this deployment.
+services:
+  frontend:
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: "${VISIONIQ_PUBLIC_APP_URL:?Set the public HTTPS origin}/api/v1"
+        NEXT_PUBLIC_MAILPIT_PORT: ""
+  api:
+    environment:
+      VISIONIQ_ENVIRONMENT: production
+      VISIONIQ_SESSION_COOKIE_SECURE: "true"
+      VISIONIQ_TRUSTED_PROXIES: "${VISIONIQ_TRUSTED_PROXIES:?Set the exact proxy IP seen by the API}"
+      VISIONIQ_CORS_ORIGINS: "${VISIONIQ_PUBLIC_APP_URL:?Set the public HTTPS origin}"
+      VISIONIQ_PUBLIC_APP_URL: "${VISIONIQ_PUBLIC_APP_URL:?Set the public HTTPS origin}"
+  notifier:
+    environment:
+      VISIONIQ_ENVIRONMENT: production
+      VISIONIQ_PUBLIC_APP_URL: "${VISIONIQ_PUBLIC_APP_URL:?Set the public HTTPS origin}"
+      VISIONIQ_EMAIL_FROM: "${VISIONIQ_EMAIL_FROM:?Configure the approved sender address}"
+      VISIONIQ_SMTP_HOST: "${VISIONIQ_SMTP_HOST:?Configure the provider hostname}"
+      VISIONIQ_SMTP_USERNAME: "${VISIONIQ_SMTP_USERNAME:?Configure the SMTP login}"
+      VISIONIQ_SMTP_PASSWORD: ""
+      VISIONIQ_SMTP_PASSWORD_FILE: /run/secrets/visioniq_smtp_password
+    secrets:
+      - visioniq_smtp_password
+secrets:
+  visioniq_smtp_password:
+    file: "${VISIONIQ_SMTP_PASSWORD_FILE:?Specify an absolute secret file path outside the source tree}"

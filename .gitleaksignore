@@ -1,0 +1,13 @@
+# Verified Gitleaks false positives (generic-api-key), reviewed 2026-12-25.
+# One exact file:rule:line fingerprint per finding. Re-review if these lines move.
+# Model catalogue key "resnet50-flip" compared or stored as an identifier, not a secret:
+backend/migrations/versions/20261217_46fdab231cb7_measurements.py:generic-api-key:32
+backend/src/visioniq/ml/analysis.py:generic-api-key:63
+backend/src/visioniq/ml/catalogue.py:generic-api-key:40
+backend/src/visioniq/modules/model_catalog/specs.py:generic-api-key:10
+backend/src/visioniq/modules/model_catalog/specs.py:generic-api-key:42
+backend/src/visioniq/worker/live.py:generic-api-key:78
+# Argument list of a password-verification call (variable names, no value):
+backend/src/visioniq/modules/identity/admission.py:generic-api-key:590
+# Public SHA-256 of 32 zero bytes, a test vector:
+backend/tests/test_session_tokens.py:generic-api-key:17

@@ -1,0 +1,96 @@
+name: CI
+on: [push, pull_request]
+permissions: {contents: read}
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        env: {POSTGRES_USER: visioniq, POSTGRES_DB: visioniq_test, POSTGRES_HOST_AUTH_METHOD: trust}
+        ports: ["5432:5432"]
+      redis:
+        image: redis:8-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+        ports: ["6379:6379"]
+    env:
+      VISIONIQ_TEST_DATABASE_URL: postgresql+psycopg://visioniq@127.0.0.1:5432/visioniq_test
+      VISIONIQ_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      # The two pretrained checkpoints are downloaded from the PyTorch project, checked against
+      # the SHA-256 values pinned in .github/checkpoints.sha256 and kept only in the Actions cache,
+      # outside the repository. Three submission tests verify these files.
+      - name: Locate checkpoint cache
+        run: echo "VISIONIQ_MODEL_CACHE=$RUNNER_TEMP/visioniq-models" >> "$GITHUB_ENV"
+      - name: Restore checkpoints
+        id: checkpoints
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/visioniq-models/hub/checkpoints
+          key: torchvision-checkpoints-v1-${{ hashFiles('.github/checkpoints.sha256') }}
+      - name: Download checkpoints
+        if: steps.checkpoints.outputs.cache-hit != 'true'
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          dest="$VISIONIQ_MODEL_CACHE/hub/checkpoints"
+          mkdir -p "$dest"
+          while read -r _ name; do
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 \
+              -o "$dest/$name.part" "https://download.pytorch.org/models/$name"
+            mv "$dest/$name.part" "$dest/$name"
+          done < .github/checkpoints.sha256
+      - name: Verify checkpoints
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          dest="$VISIONIQ_MODEL_CACHE/hub/checkpoints"
+          if ! (cd "$dest" && sha256sum --strict -c "$GITHUB_WORKSPACE/.github/checkpoints.sha256"); then
+            rm -rf "$VISIONIQ_MODEL_CACHE"
+            echo "::error::Checkpoint SHA-256 verification failed; refusing to run or cache them."
+            exit 1
+          fi
+      - name: Save verified checkpoints
+        if: steps.checkpoints.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/visioniq-models/hub/checkpoints
+          key: ${{ steps.checkpoints.outputs.cache-primary-key }}
+      - run: pip install -e '.[dev]'
+      - run: ruff check src migrations tests && ruff format --check src migrations tests && mypy src
+      - run: python -m pytest --continue-on-collection-errors
+  resilience:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        env: {POSTGRES_USER: visioniq, POSTGRES_DB: visioniq_test, POSTGRES_HOST_AUTH_METHOD: trust}
+        ports: ["5432:5432"]
+      redis:
+        image: redis:8-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+        ports: ["6379:6379"]
+    env:
+      VISIONIQ_TEST_DATABASE_URL: postgresql+psycopg://visioniq@127.0.0.1:5432/visioniq_test
+      VISIONIQ_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -e '.[dev]'
+      - run: python -m pytest tests/test_recovered_upgrade.py tests/test_recovery_delivery.py tests/test_analysis_reaper.py tests/test_smtp_child.py
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Node.js 24 LTS (supported until 2028-04-30). Node.js 20 reached end of life on 2026-04-30.
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - run: cd frontend && npm ci && npm run typecheck && npm run lint && npm run build
