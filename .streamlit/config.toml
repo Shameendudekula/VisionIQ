@@ -1,0 +1,32 @@
+# Streamlit settings for the VisionIQ Public Demo (demo/streamlit_app.py).
+# Community Cloud reads this file from the repository root. The full application does not use it.
+
+[server]
+# The app enforces the same limit per widget and checks every file again itself.
+maxUploadSize = 8
+maxMessageSize = 50
+enableXsrfProtection = true
+fileWatcherType = "none"
+runOnSave = false
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# Visitors never see tracebacks; errors are logged on the server.
+showErrorDetails = "none"
+toolbarMode = "viewer"
+
+[runner]
+magicEnabled = false
+
+[logger]
+level = "info"
+
+[theme]
+base = "dark"
+primaryColor = "#54e2b4"
+backgroundColor = "#090e13"
+secondaryBackgroundColor = "#111a22"
+textColor = "#eaf1f5"
+font = "sans serif"

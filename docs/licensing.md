@@ -2,6 +2,8 @@
 
 The application uses only the checkpoints listed below. No weights, training sets, derived feature files, system libraries, browser binaries or codec packages are included in this repository. Each user downloads the checkpoints from the PyTorch project (see the [deployment guide](deployment.md#obtain-the-model-checkpoints)) and is responsible for complying with their terms. VisionIQ grants no rights to the weights or their training data, and no permission to redistribute them is assumed.
 
+The [public demo](public-demo.md) follows the same rule: its server downloads the two checkpoints below from download.pytorch.org at runtime, verifies them and never serves them to visitors. Its four sample photographs are CC0 1.0 ([sources](../demo/samples/SOURCES.md)).
+
 | Configuration | Training reference | SHA-256 |
 |---|---|---|
 | [Faster R-CNN ResNet-50 FPN V2](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.detection.fasterrcnn_resnet50_fpn_v2.html), fasterrcnn_resnet50_fpn_v2_coco-dd69338a.pth | COCO V1 | dd69338a24b8d7381807e247652bdc356325bcbaf1cd3e092e00e0a1a58706bf |

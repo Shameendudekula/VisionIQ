@@ -8,6 +8,7 @@ VisionIQ's own source code is licensed under the Apache License 2.0 ([LICENSE](L
 |---|---|---|
 | ImageNet-1k category names, in torchvision's order | `backend/src/visioniq/modules/model_catalog/labels.py` | torchvision 0.24.0 (`torchvision.models._meta`), BSD 3-Clause, Copyright (c) Soumith Chintala 2016. Full notice: [docs/torchvision.md](docs/torchvision.md) |
 | COCO category names (the 80 detection labels plus the background and unused slots) | `backend/src/visioniq/ml/registry.py` | The standard COCO label list as used by torchvision's detection models (torchvision, BSD 3-Clause; see the notice above) |
+| Four sample photographs for the public demo | `demo/samples/*.jpg` | WordPress Photo Directory, CC0 1.0 Universal (public domain dedication). Photographers, photo pages and checksums: [demo/samples/SOURCES.md](demo/samples/SOURCES.md). Not covered by VisionIQ's Apache-2.0 licence |
 
 No other third-party source code, fonts, images or datasets are included. Benchmark files in `docs/benchmarks/` and all test fixtures are generated locally.
 
@@ -26,6 +27,7 @@ No other third-party source code, fonts, images or datasets are included. Benchm
 |---|---|
 | `fasterrcnn_resnet50_fpn_v2_coco-dd69338a.pth` (COCO) and `resnet50-11ad3fa6.pth` (ImageNet), from download.pytorch.org | Published by the PyTorch project. torchvision's code is BSD 3-Clause; the [model documentation](https://docs.pytorch.org/vision/stable/models.html) asks users to review the terms of the weights and their training data separately. VisionIQ does not redistribute them and grants no rights to them |
 | COCO and ImageNet (training data of those checkpoints) | [COCO terms of use](https://cocodataset.org/#termsofuse); [ImageNet terms of access](https://www.image-net.org/download.php) |
+| Public demo (`demo/`) | The demo server downloads the same two checkpoints from download.pytorch.org at runtime, verifies their SHA-256 digests and keeps them in its own cache. They are not committed and are not served to visitors, who receive only predictions. Whoever deploys the demo uses them under the terms above ([docs/public-demo.md](docs/public-demo.md#models-and-provenance)) |
 | `generated-regions-v1.data` (optional experimental classifier data) | Built locally from features of the COCO-trained detector; treated under the same terms as the checkpoints and never committed ([guide](docs/experimental-classifier.md)) |
 
 ## 4. Software dependencies (installed at build time, not included)
@@ -34,6 +36,7 @@ Dependencies are installed from `backend/pyproject.toml`, `backend/requirements-
 
 - Python runtime: [docs/backend-runtime.csv](docs/backend-runtime.csv) (66 entries, including the ML image's PyTorch 2.9.0 and torchvision 0.24.0, both BSD)
 - npm production closure: [docs/npm-runtime.csv](docs/npm-runtime.csv) (101 entries, including optional platform variants)
+- Public demo (`demo/requirements.txt`): [docs/demo-runtime.csv](docs/demo-runtime.csv) (42 entries, including Streamlit 1.69.0, Apache-2.0)
 
 All entries declare permissive licences (MIT, MIT-0, MIT-CMU, ISC, BSD, Apache-2.0, 0BSD, PSF-2.0, Unlicense or combinations of these) except the following, which carry obligations beyond keeping a notice when they are **distributed** (for example inside a published container image):
 

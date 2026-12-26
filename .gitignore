@@ -6,6 +6,8 @@
 *.key
 *.p12
 *.pfx
+# Streamlit secrets (the public demo needs none; never commit one)
+.streamlit/secrets.toml
 
 # ── Backups and archives ──────────────────────────────────────
 # Project backups can contain the files above; keep them outside the repository. The
