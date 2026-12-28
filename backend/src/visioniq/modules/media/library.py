@@ -2,16 +2,21 @@ import hashlib
 import io
 import math
 import zipfile
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Form, HTTPException, Request, Response, UploadFile
 from PIL import Image, UnidentifiedImageError
+from pydantic import BaseModel, ConfigDict
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
-from visioniq.api.deps import DbSessionDep
-from visioniq.modules.identity.dependencies import CurrentWorkspaceDep
+from visioniq.api.deps import DbSessionDep, ResourcesDep, SettingsDep
+from visioniq.core.errors import ServiceUnavailableError
+from visioniq.core.security.cookies import no_store
+from visioniq.core.security.direct_upload import issue_ticket
+from visioniq.modules.identity.dependencies import CurrentUserDep, CurrentWorkspaceDep
 from visioniq.modules.media.dependencies import MediaResourcesDep, MediaServiceDep
 from visioniq.modules.media.images import parse_declared_type
 from visioniq.modules.media.models import MediaAsset as Asset
@@ -46,6 +51,38 @@ async def upload(
             yield chunk
 
     return info((await service.upload(scope, UploadRequest(typ, file.filename), stream())).asset)
+
+
+class UploadTicketRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: Literal["/media/images", "/media/videos", "/media/containers"]
+
+
+@router.post("/upload-ticket", status_code=201)
+async def upload_ticket(
+    data: UploadTicketRequest,
+    response: Response,
+    current: CurrentUserDep,
+    settings: SettingsDep,
+    resources: ResourcesDep,
+) -> dict[str, Any]:
+    """A single-use ticket for one upload straight to the API's own address (cloud deployments;
+    ``visioniq.core.security.direct_upload``). 404 unless direct uploads are enabled."""
+    no_store(response)
+    if not settings.direct_upload_enabled:
+        raise HTTPException(404)
+    ttl = settings.direct_upload_ticket_ttl_s
+    try:
+        ticket = await issue_ticket(
+            resources.redis,
+            endpoint=data.endpoint,
+            session_hash=current.session_token_hash,
+            ttl_s=ttl,
+        )
+    except (RedisError, OSError, TimeoutError):
+        raise ServiceUnavailableError from None
+    return {"ticket": ticket, "path": "/direct" + data.endpoint, "expires_in": ttl}
 
 
 def jpeg(file: UploadFile, pixels: int) -> Image.Image:

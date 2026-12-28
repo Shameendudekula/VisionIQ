@@ -12,7 +12,14 @@ from visioniq.core.logging import get_logger
 from visioniq.ml.catalogue import DET, FILES, valid
 from visioniq.ml.manager import ModelManager
 from visioniq.ml.types import ModelSpec
-from visioniq.modules.model_catalog.status import ModelReport, WorkerReport, report_key
+from visioniq.modules.model_catalog.status import (
+    SNAPSHOT_PREFIX,
+    ModelReport,
+    WorkerReport,
+    report_key,
+    report_ttl_s,
+    snapshot_of,
+)
 
 
 class StatusReporter:
@@ -28,6 +35,7 @@ class StatusReporter:
         models_dir: Path,
         interval_s: float,
         sessions: Callable[[], int],
+        snapshot: bool = False,
     ) -> None:
         self.redis = redis
         self.worker = worker
@@ -38,6 +46,8 @@ class StatusReporter:
         self.root = models_dir
         self.interval = interval_s
         self.sessions = sessions
+        self.snapshot = snapshot  # on-demand mode: keep capabilities without expiry
+        self._last_snapshot: str | None = None
         self.started = time.time()
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -66,7 +76,14 @@ class StatusReporter:
             models=models,
             sessions=self.sessions(),
         )
-        self.redis.set(report_key(self.worker), report.model_dump_json(), ex=30)
+        self.redis.set(
+            report_key(self.worker), report.model_dump_json(), ex=report_ttl_s(self.interval)
+        )
+        if self.snapshot:
+            payload = snapshot_of(report)
+            if payload != self._last_snapshot:  # written only when capabilities change
+                self.redis.set(SNAPSHOT_PREFIX + self.role, payload)
+                self._last_snapshot = payload
 
     def _run(self) -> None:
         while not self.done.is_set():

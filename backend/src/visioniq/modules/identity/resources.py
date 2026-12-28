@@ -10,13 +10,13 @@ Celery worker never create these resources.
 
 import asyncio
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from redis.asyncio import Redis
 
 from visioniq.core.config import Settings
 from visioniq.core.logging import get_logger
-from visioniq.core.security.client_address import TrustedProxies
+from visioniq.core.security.client_address import EdgeProxy, TrustedProxies
 from visioniq.core.security.cookies import CookiePolicy
 from visioniq.core.security.keys import SecurityKeys
 from visioniq.core.security.password_policy import default_password_policy
@@ -39,6 +39,7 @@ class AuthResources:
     cookie_policy: CookiePolicy
     security_keys: SecurityKeys
     trusted_proxies: TrustedProxies
+    edge_proxy: EdgeProxy = field(default_factory=lambda: EdgeProxy(None))
 
 
 async def create_auth_resources(
@@ -67,4 +68,7 @@ async def create_auth_resources(
         cookie_policy=CookiePolicy.from_settings(settings),
         security_keys=security_keys,
         trusted_proxies=TrustedProxies(settings.trusted_proxies),
+        edge_proxy=EdgeProxy(
+            settings.edge_proxy_secret.get_secret_value() if settings.edge_proxy_secret else None
+        ),
     )

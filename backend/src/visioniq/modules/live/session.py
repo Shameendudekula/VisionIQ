@@ -16,6 +16,11 @@ and the stream never falls behind the camera.
 session is revoked (checked every :data:`REAUTH_INTERVAL_S`), or when the worker stops answering
 (``VISIONIQ_LIVE_FRAME_TIMEOUT_S`` per frame).
 
+**Camera modes.** A ``start`` with a ``mode`` (``detect``, ``match`` or ``trained``; no tracking)
+runs what ``POST /api/v1/live`` runs, on Faster R-CNN (ResNet-50 for ``match``), with the same
+admission checks and messages: a deployment can then carry every live-camera mode over this one
+socket instead of one HTTP request (and about two dozen Redis commands) per frame.
+
 **Measurements.** Every :data:`CHUNK_FRAMES` processed frames, and at the end, one
 ``performance_measurements`` row (``source`` ``live``) with the worker's own per-frame times.
 """
@@ -34,7 +39,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Annotated, Any, Final, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from redis.exceptions import RedisError
 from sqlalchemy import insert
 from sqlalchemy.exc import DBAPIError
@@ -42,19 +47,36 @@ from starlette.datastructures import Headers
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 from visioniq.core.config import Settings
+from visioniq.core.limits import (
+    LIVE_ALL_SESSIONS_KEY,
+    LIVE_ALLOWANCE_USED,
+    LIVE_USER_ALLOWANCE_USED,
+    PAUSED_MESSAGE,
+    RUNTIME_ALLOWANCE_MESSAGE,
+    charge_live,
+    runtime_allowance_used,
+)
 from visioniq.core.logging import get_logger
 from visioniq.core.resources import AppResources
 from visioniq.core.security.cookies import request_cookies
 from visioniq.core.security.csrf import verify_csrf_token
 from visioniq.core.security.session_tokens import session_token_hash_from_cookie
-from visioniq.ml.catalogue import TASKS
+from visioniq.ml.catalogue import CLS, DET, TASKS, available
+from visioniq.ml.generated_items import installed
 from visioniq.ml.types import ModelSpec, Task
 from visioniq.modules.identity.service import IdentityService
 from visioniq.modules.live import protocol
 from visioniq.modules.live.detector import live_models
 from visioniq.modules.live.resources import OPEN_TIMEOUT_S, LiveResources
-from visioniq.modules.model_catalog.status import WorkerReport, read_reports
+from visioniq.modules.model_catalog.status import WorkerReport, read_reports, report_options
 from visioniq.modules.performance.models import PerformanceMeasurement
+from visioniq.worker.wake import request_wake_async
+
+# On-demand runtime start (VISIONIQ_ML_ON_DEMAND): how long a new camera session waits for a live
+# worker, how often it looks, and how often it re-sends the wake request and a `loading` notice.
+RUNTIME_START_WAIT_S = 240.0
+RUNTIME_POLL_S = 3.0
+RUNTIME_NOTICE_S = 10.0
 
 logger = get_logger(__name__)
 
@@ -64,6 +86,7 @@ IDLE_LIMIT_S: Final = 60.0
 MAX_DISPATCH_FPS: Final = 30.0
 POLL_S: Final = 5.0  # with no frame waiting, limits and sign-in are re-checked this often
 CHUNK_FRAMES: Final = 100
+LIVE_CHARGE_S: Final = 60.0  # live-camera time is charged to the monthly allowances this often
 MAX_REJECTED: Final = 50  # consecutive unusable frames before the session is closed
 _SUMMARY_SAMPLES: Final = 10_000
 
@@ -113,6 +136,30 @@ _ERRORS: Final[dict[str, tuple[CloseCode, str]]] = {
     "worker_lost": (CloseCode.UNAVAILABLE, "The live worker restarted. Start a new session."),
     "inference_failed": (CloseCode.UNAVAILABLE, "The model failed on a frame."),
     "too_many_invalid_frames": (CloseCode.BAD_MESSAGE, "Too many frames could not be decoded."),
+    "checkpoint_unavailable": (
+        CloseCode.UNAVAILABLE,
+        "Live model checkpoint unavailable. Restore the approved checkpoint and retry.",
+    ),
+    "trained_unavailable": (
+        CloseCode.UNAVAILABLE,
+        "The generated training data is unavailable. Try Detect common objects.",
+    ),
+    "inference_paused": (CloseCode.UNAVAILABLE, PAUSED_MESSAGE),
+    "live_capacity": (
+        CloseCode.SESSION_LIMIT,
+        "The live camera is at capacity right now. Please try again in a few minutes.",
+    ),
+    LIVE_ALLOWANCE_USED: (
+        CloseCode.TIME_LIMIT,
+        "This demo deployment has used its live-camera time for the month. "
+        "It resets on the first day of next month (UTC).",
+    ),
+    LIVE_USER_ALLOWANCE_USED: (
+        CloseCode.TIME_LIMIT,
+        "You have used your live-camera time for this month. "
+        "It resets on the first day of next month (UTC).",
+    ),
+    "runtime_allowance_used": (CloseCode.TIME_LIMIT, RUNTIME_ALLOWANCE_MESSAGE),
     "session_expired": (CloseCode.TIME_LIMIT, "Live sessions have a time limit. Start a new one."),
     "idle": (CloseCode.TIME_LIMIT, "No frames arrived for a minute, so the session ended."),
 }
@@ -127,22 +174,44 @@ class LiveError(Exception):
         )
 
 
+CameraMode = Literal["detect", "match", "trained"]
+
+
 class StartMessage(BaseModel):
+    """``confidence`` is 0.05-0.95 for the registry detector (tracked or not) and 0-1 for a camera
+    mode, like the HTTP endpoint's ``threshold``. A camera mode cannot track."""
+
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["start"]
     model_key: Annotated[str, Field(min_length=1, max_length=64)]
-    confidence: Annotated[float, Field(ge=0.05, le=0.95)] = 0.5
-    track: bool = True
+    confidence: Annotated[float, Field(ge=0, le=1)] = 0.5
+    track: bool | None = None
+    mode: CameraMode | None = None
     target_fps: Annotated[float, Field(ge=1, le=30)] = 10.0
     csrf: Annotated[str, Field(min_length=1, max_length=128)]
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "StartMessage":
+        if self.mode is not None:
+            if self.track:
+                raise ValueError("a camera mode cannot track")
+            if self.model_key != DET:
+                raise ValueError("camera modes run on the catalogue detector")
+            self.track = False
+        else:
+            if not 0.05 <= self.confidence <= 0.95:
+                raise ValueError("confidence must be between 0.05 and 0.95")
+            if self.track is None:
+                self.track = True
+        return self
 
 
 class ConfigMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["config"]
-    confidence: Annotated[float, Field(ge=0.05, le=0.95)]
+    confidence: Annotated[float, Field(ge=0, le=1)]
 
 
 def origin_allowed(headers: Headers, allowed: Sequence[str]) -> bool:
@@ -206,6 +275,13 @@ async def authenticate(
     token_hash = session_token_hash_from_cookie(request_cookies(headers).get(session_cookie))
     if token_hash is None:
         return None
+    return await authenticate_session(token_hash, resources, settings)
+
+
+async def authenticate_session(
+    token_hash: bytes, resources: AppResources, settings: Settings
+) -> Admitted | None:
+    """The user and workspace of a session, if it is still valid (cookie or ticket handshake)."""
     async with resources.session_factory() as session:
         service = IdentityService(
             session,
@@ -250,6 +326,7 @@ class LiveConnection:
         self._confidence = 0.5
         self._confidence_changed = False
         self._tracking = False
+        self._mode: str | None = None
         # Shared between the reader task and the processing loop (one event loop: no locks).
         self._pending: tuple[int, bytes] | None = None
         self._notices: list[dict[str, Any]] = []
@@ -261,6 +338,7 @@ class LiveConnection:
         self._close_code = CloseCode.NORMAL
         # Statistics.
         self._started = clock()
+        self._charged_at: float | None = None  # set when streaming starts (VISIONIQ_LIVE_*BUDGET*)
         self._last_frame_at = clock()
         self._seq = 0
         self.frames = 0
@@ -277,14 +355,27 @@ class LiveConnection:
     async def run(self) -> None:
         reason = "client"
         slot_taken = False
+        global_slot = False
         opened = False
         try:
             start = await self._receive_start()
+            if self._settings.inference_paused:
+                raise LiveError("inference_paused")
             spec = self._check_model(start.model_key)
+            if start.mode is not None:
+                self._check_mode(start.mode)
+                self._mode = start.mode
+            await self._check_allowance(0)  # before anything is woken
             self._worker = await self._pick_worker(spec.key)
             slot_taken = await self._acquire_slot()
             if not slot_taken:
                 raise LiveError("live_session_limit")
+            if self._settings.live_max_sessions_total is not None:
+                global_slot = await self._acquire_slot(
+                    LIVE_ALL_SESSIONS_KEY, self._settings.live_max_sessions_total
+                )
+                if not global_slot:
+                    raise LiveError("live_capacity")
             self._model_key = spec.key
             self._confidence = start.confidence
             await self._send({"type": "loading", "model_key": spec.key})
@@ -295,6 +386,7 @@ class LiveConnection:
                     "confidence": start.confidence,
                     "track": start.track,
                     "fps": start.target_fps,
+                    "mode": start.mode,
                 },
                 wait_s=OPEN_TIMEOUT_S,
             )
@@ -324,9 +416,11 @@ class LiveConnection:
                     "max_frame_pixels": self._settings.live_max_frame_pixels,
                     "max_session_s": self._settings.live_max_session_s,
                     "max_fps": MAX_DISPATCH_FPS,
+                    "mode": self._mode,
                 }
             )
             self._started = self._clock()
+            self._charged_at = self._started
             self._last_frame_at = self._started
             reason = await self._stream()
         except LiveError as exc:
@@ -339,8 +433,11 @@ class LiveConnection:
             if opened:
                 await self._close_worker()
             await self._write_measurement()
+            await self._charge_final()
             if slot_taken:
                 await self._release_slot()
+            if global_slot:
+                await self._release_slot(LIVE_ALL_SESSIONS_KEY)
             logger.info(
                 "live_session_ended",
                 session_id=str(self.session_id),
@@ -371,6 +468,13 @@ class LiveConnection:
             raise LiveError("csrf_invalid")
         return start
 
+    def _check_mode(self, mode: str) -> None:
+        """The HTTP endpoint's checks, before any worker is woken or asked."""
+        if not available(CLS if mode == "match" else DET):
+            raise LiveError("checkpoint_unavailable")
+        if mode == "trained" and not installed():
+            raise LiveError("trained_unavailable")
+
     def _check_model(self, key: str) -> ModelSpec:
         spec = live_catalogue(self._settings).get(key)
         if spec is None:
@@ -380,25 +484,52 @@ class LiveConnection:
         return spec
 
     async def _pick_worker(self, key: str) -> WorkerReport:
+        worker = await self._find_worker(key)
+        if worker is not None:
+            return worker
+        if not self._settings.ml_on_demand:
+            raise LiveError("model_offline")
+        # On demand: the runtime may be scaled to zero. Ask for it and wait, telling the browser
+        # it is starting (a `loading` message, which also keeps its start-up timer alive).
+        deadline = self._clock() + RUNTIME_START_WAIT_S
+        next_notice = 0.0
+        while self._clock() < deadline:
+            now = self._clock()
+            if now >= next_notice:
+                try:
+                    await request_wake_async(
+                        self._resources.redis, self._settings.ml_wake_key, self._settings.ml_idle_s
+                    )
+                except (RedisError, OSError, TimeoutError):
+                    raise LiveError("status_unavailable") from None
+                await self._send({"type": "loading", "model_key": key, "stage": "starting"})
+                next_notice = now + RUNTIME_NOTICE_S
+            await asyncio.sleep(RUNTIME_POLL_S)
+            worker = await self._find_worker(key)
+            if worker is not None:
+                return worker
+        raise LiveError("model_offline")
+
+    async def _find_worker(self, key: str) -> WorkerReport | None:
         try:
-            reports = await read_reports(self._resources.redis)
+            reports = await read_reports(
+                self._resources.redis, max_age_s=report_options(self._settings)["max_age_s"]
+            )
         except (RedisError, OSError, TimeoutError):
             raise LiveError("status_unavailable") from None
-        worker = choose_worker(key, reports)
-        if worker is None:
-            raise LiveError("model_offline")
-        return worker
+        return choose_worker(key, reports)
 
-    async def _acquire_slot(self) -> bool:
+    async def _acquire_slot(self, key: str | None = None, cap: int | None = None) -> bool:
+        """A slot in the user's set (default) or in ``key`` with ``cap`` slots."""
         now = time.time()
         limit = self._settings.live_max_session_s
         try:
             taken = await self._live.acquire_slot(
-                keys=[protocol.users_key(self._admitted.user_id)],
+                keys=[key or protocol.users_key(self._admitted.user_id)],
                 args=[
                     now,
                     now + limit + 60,
-                    self._settings.live_max_sessions_per_user,
+                    cap if cap is not None else self._settings.live_max_sessions_per_user,
                     str(self.session_id),
                     limit + 120,
                 ],
@@ -407,13 +538,48 @@ class LiveConnection:
             raise LiveError("status_unavailable") from None
         return bool(taken)
 
-    async def _release_slot(self) -> None:
+    async def _release_slot(self, key: str | None = None) -> None:
         try:
             await self._live.redis.zrem(
-                protocol.users_key(self._admitted.user_id), str(self.session_id)
+                key or protocol.users_key(self._admitted.user_id), str(self.session_id)
             )
         except (RedisError, OSError, TimeoutError):
             logger.warning("live_slot_release_failed")  # it expires on its own
+
+    # ── monthly live-camera allowances ───────────────────────
+
+    async def _check_allowance(self, seconds: int) -> None:
+        try:
+            exhausted = await charge_live(
+                self._live.redis, self._settings, self._admitted.user_id, seconds
+            )
+            runtime_used = await runtime_allowance_used(self._live.redis, self._settings)
+        except (RedisError, OSError, TimeoutError):
+            raise LiveError("status_unavailable") from None
+        if exhausted is not None:
+            raise LiveError(exhausted)
+        if runtime_used:  # the runtime stops renewing its wake-up: end before it scales in
+            raise LiveError("runtime_allowance_used")
+
+    async def _charge_due(self) -> None:
+        """Charge whole seconds streamed since the last charge, at most once a minute."""
+        if self._charged_at is None:
+            return
+        elapsed = self._clock() - self._charged_at
+        if elapsed < LIVE_CHARGE_S:
+            return
+        seconds = int(elapsed)
+        self._charged_at += seconds
+        await self._check_allowance(seconds)
+
+    async def _charge_final(self) -> None:
+        if self._charged_at is None:
+            return
+        seconds = math.ceil(max(0.0, self._clock() - self._charged_at))
+        self._charged_at = None
+        if seconds:
+            with contextlib.suppress(LiveError):  # the session is ending anyway
+                await self._check_allowance(seconds)
 
     # ── worker requests ──────────────────────────────────────
 
@@ -421,7 +587,8 @@ class LiveConnection:
         self, header: dict[str, Any], payload: bytes = b"", *, wait_s: float
     ) -> dict[str, Any]:
         """Send one request to this session's worker and wait for its reply. Stale replies
-        (an earlier frame the API gave up on) are discarded."""
+        (an earlier frame the API gave up on) are discarded. A camera-mode result's payload is
+        decoded into the reply (``detections``, ``embedding``, ``prediction``, ``unconfirmed``)."""
         assert self._worker is not None  # noqa: S101 - chosen before any request
         deadline = time.time() + wait_s
         message = protocol.encode(
@@ -444,9 +611,13 @@ class LiveConnection:
                 )
                 if item is None:
                     raise LiveError("worker_timeout")
-                reply, _ = protocol.decode(_as_bytes(item[1]))
+                reply, body = protocol.decode(_as_bytes(item[1]))
                 if "seq" in header and reply.get("seq") != header["seq"]:
                     continue
+                if reply.get("op") == protocol.RESULT and reply.get("body_bytes") is not None:
+                    if reply["body_bytes"] != len(body):
+                        raise protocol.ProtocolError("truncated body")
+                    reply.update(protocol.decode_body(body))
                 return reply
         except protocol.ProtocolError:
             raise LiveError("worker_lost") from None
@@ -540,6 +711,8 @@ class LiveConnection:
             try:
                 config = ConfigMessage.model_validate_json(text)
             except ValidationError:
+                config = None
+            if config is None or (self._mode is None and not 0.05 <= config.confidence <= 0.95):
                 self._notices.append(
                     {"type": "error", "code": "message_invalid", "seq": None, "fatal": False}
                 )
@@ -572,6 +745,7 @@ class LiveConnection:
             if now - last_auth >= REAUTH_INTERVAL_S:
                 await self._reauthenticate()
                 last_auth = now
+            await self._charge_due()
             if self._pending is None:
                 self._wake.clear()
                 with contextlib.suppress(TimeoutError):
@@ -587,8 +761,10 @@ class LiveConnection:
             await self._process(seq, image)
 
     async def _reauthenticate(self) -> None:
-        admitted = await authenticate(
-            self._ws.headers, self._resources, self._settings, self._session_cookie
+        # The session this socket was admitted with (by cookie or by ticket): the handshake's
+        # headers never change, so re-checking its token hash is the same check either way.
+        admitted = await authenticate_session(
+            self._admitted.token_hash, self._resources, self._settings
         )
         if admitted is None or admitted.user_id != self._admitted.user_id:
             raise LiveError("session_revoked")
@@ -672,7 +848,24 @@ class LiveConnection:
             "frames": self.frames,
             "dropped": self.dropped,
             "rejected": self.rejected,
+            **self._mode_fields(reply),
         }
+
+    def _mode_fields(self, reply: dict[str, Any]) -> dict[str, Any]:
+        """A camera mode's extra results, exactly as the HTTP endpoint returns them."""
+        if self._mode is None:
+            return {}
+        fields: dict[str, Any] = {}
+        embedding = reply.get("embedding")
+        if isinstance(embedding, list):
+            fields["embedding"] = embedding
+        prediction = reply.get("prediction")
+        if isinstance(prediction, dict):
+            fields["prediction"] = prediction
+        unconfirmed = reply.get("unconfirmed")
+        if isinstance(unconfirmed, int) and not isinstance(unconfirmed, bool):
+            fields["unconfirmed"] = unconfirmed
+        return fields
 
     # ── measurements ─────────────────────────────────────────
 
@@ -692,8 +885,8 @@ class LiveConnection:
             "workspace_id": self._admitted.workspace_id,
             "job_id": None,
             "source": "live",
-            "task": Task.DETECTION.value,
-            "model_key": self._model_key,
+            "task": _MODE_TASKS.get(self._mode or "", Task.DETECTION.value),
+            "model_key": CLS if self._mode == "match" else self._model_key,
             "device": self._device,
             "frames": frames,
             "wall_ms": wall_ms,
@@ -755,6 +948,10 @@ class LiveConnection:
         if not self._disconnected and self._ws.application_state is WebSocketState.CONNECTED:
             with contextlib.suppress(RuntimeError):
                 await self._ws.close(code=int(self._close_code))
+
+
+# The measurement tasks of the HTTP endpoint, per camera mode.
+_MODE_TASKS: Final = {"detect": "detection", "match": "item_match", "trained": "trained_detection"}
 
 
 def _as_bytes(value: bytes | str) -> bytes:

@@ -3,7 +3,8 @@ import {makeClip} from "./clip";
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { api, mail, web } from "./targets";
+import { countLiveTraffic, socketTransport, watchCamera } from "./live";
+import { api, mail, uploadTarget, web } from "./targets";
 
 async function openMail(page: Page, email: string, action: string) {
   let path = "";
@@ -113,7 +114,7 @@ async function upload(page: Page, video = false, offset = 0) {
   });
   const uploaded = page.waitForResponse(response =>
     response.request().method() === "POST" &&
-    response.url() === api + (video ? "/media/videos" : "/media/images"));
+    response.url() === uploadTarget(video ? "/media/videos" : "/media/images"));
   await page.getByRole("button", { name: /Upload clock/ }).click();
   const response = await uploaded;
   expect(response.ok()).toBe(true);
@@ -122,7 +123,10 @@ async function upload(page: Page, video = false, offset = 0) {
   expect(await page.getByLabel("Saved input").inputValue()).toBe(saved.id);
 }
 async function run(page: Page, task: string) {
-  await page.getByRole("button", { name: "Run " + task, exact: true }).click();
+  const start = page.getByRole("button", { name: "Run " + task, exact: true });
+  // On demand, the page may first start a scaled-to-zero runtime to learn what it can run.
+  await expect(start).toBeEnabled({ timeout: 90000 });
+  await start.click();
   await expect(page).toHaveURL(/\/jobs\/[a-f0-9-]{36}/);
   await expect(page.getByRole("status")).toHaveText("completed", { timeout: 85000 });
   const event = page.waitForEvent("download");
@@ -292,10 +296,7 @@ test.describe("generated camera", () => {
         if(value)performance.measure("capture-to-canvas",{start:0,duration:Number(value[1])});
       }).observe(output,{childList:true,subtree:true,characterData:true});
     });
-    page.on("response",async response=>{
-      if(!response.url().includes("/api/v1/live?")||!response.ok()||response.request().method()!=="POST")return;
-      const result=await response.json();
-      const elapsed=(await response.request().timing()).responseEnd;
+    await watchCamera(page,"detect",(result,elapsed)=>{
       forwards.push(result.inference_ms);
       latencies.push(elapsed);
       received.push(performance.now());
@@ -308,8 +309,8 @@ test.describe("generated camera", () => {
     const status=await page.getByRole("status").textContent();
     await expect.poll(()=>page.evaluate(()=>performance.getEntriesByName("capture-to-canvas").length)).toBeGreaterThanOrEqual(62);
     const frames=(await page.evaluate(()=>performance.getEntriesByName("capture-to-canvas").map(v=>v.duration))).slice(2,62).sort((a,b)=>a-b);
-    console.log(JSON.stringify({fixture:"Chromium generated video",status,measured:60,
-      fps:60000/(received[61]-received[1]),httpMedianMs:(values[29]+values[30])/2,httpP95Ms:values[56],
+    console.log(JSON.stringify({fixture:"Chromium generated video",transport:socketTransport?"websocket":"http",status,measured:60,
+      fps:60000/(received[61]-received[1]),requestMedianMs:(values[29]+values[30])/2,requestP95Ms:values[56],
       endToEndMedianMs:(frames[29]+frames[30])/2,endToEndP95Ms:frames[56],
       meanInferenceMs:forwards.slice(2,62).reduce((a,b)=>a+b)/60}));
     expect(status).toContain("ms end to end");
@@ -761,9 +762,9 @@ test("generated camera compares user items and clears references on stop", async
     stream.getVideoTracks()[0].addEventListener("ended",()=>clearInterval(timer));
   });
   let processed=0;
-  page.on("response",response=>{
-    if(response.url().includes("/live?") && response.url().includes("mode=match") &&
-       response.request().method()==="POST" && response.ok()) processed++;
+  await watchCamera(page,"match",result=>{
+    expect(result.embedding).toHaveLength(2048);
+    processed++;
   });
   async function scene(fixture:string, angle=0) {
     await page.evaluate(({fixture, angle}) => {
@@ -807,10 +808,7 @@ test("live readiness checks protect camera access and distinguish services", asy
       throw new DOMException("Permission denied", "NotAllowedError");
     }});
   });
-  let frames = 0;
-  page.on("request", r => {
-    if (r.method() === "POST" && new URL(r.url()).pathname === "/api/v1/live") frames++;
-  });
+  const traffic = countLiveTraffic(page);
   await page.route(api + "/models", route => route.fulfill({json: []}));
   await page.goto("/live");
   const start = page.getByRole("button", {name: "Start camera"});
@@ -837,7 +835,7 @@ test("live readiness checks protect camera access and distinguish services", asy
   await start.click();
   await expect(status).toContainText("permissions");
   await expect(page.locator("body")).toHaveAttribute("data-camera-requested", "yes");
-  expect(frames).toBe(0);
+  expect(traffic).toEqual({frames: 0, sockets: 0});
 });
 
 test("live focus animation respects motion preferences and narrow screens", async ({page}) => {
@@ -918,9 +916,7 @@ test("generated camera checks a sunscreen target and learns a headset", async ({
     stream.getVideoTracks()[0].addEventListener("ended",()=>clearInterval(timer));
   });
   let frames=0;
-  page.on("response",response=>{
-    if(response.url().includes("mode=match") && response.request().method()==="POST" && response.ok()) frames++;
-  });
+  await watchCamera(page,"match",()=>frames++);
   async function scene(fixture:string,angle=0) {
     await page.evaluate(({fixture,angle}) => {
       Object.assign(document.body.dataset,{fixture,angle:String(angle)});
@@ -970,19 +966,17 @@ test("generated camera uses the trained region classifier separately", async ({p
       }).observe(output,{childList:true,subtree:true,characterData:true});
     });
   const received:number[] = [];
-  page.on("response", r => {
-    if (r.url().includes("mode=trained") && r.request().method()==="POST" && r.ok())
-      received.push(performance.now());
-  });
-  const reply = page.waitForResponse(r => r.url().includes("mode=trained") &&
-    r.request().method() === "POST", {timeout:45000});
+  const results:{inference_ms:number;count?:number;detections:unknown[]}[] = [];
+  const thresholds:number[] = [];
+  await watchCamera(page, "trained", result => {
+    received.push(performance.now());
+    results.push(result);
+  }, threshold => thresholds.push(threshold));
   await page.getByText("Start camera").click();
-  const response = await reply;
-  expect(response.status()).toBe(200);
-  expect(new URL(response.url()).searchParams.get("threshold")).toBe("0");
-  const result = await response.json();
-  expect(result.inference_ms).toBeGreaterThan(0);
-  expect(result.count).toBe(result.detections.length);
+  await expect.poll(() => results.length, {timeout:45000}).toBeGreaterThan(0);
+  expect(thresholds).toEqual([0]);
+  expect(results[0].inference_ms).toBeGreaterThan(0);
+  expect(results[0].count).toBe(results[0].detections.length);
   await expect(page.getByRole("status")).toContainText("FPS", {timeout:45000});
   await expect.poll(() => page.evaluate(() => performance.getEntriesByName("trained-frame").length),
     {timeout:85000}).toBeGreaterThanOrEqual(62);

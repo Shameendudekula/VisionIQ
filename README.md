@@ -182,7 +182,7 @@ Read [SECURITY.md](SECURITY.md) for privacy boundaries and the checklist before 
 
 ## Project documents
 
-[Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [User guide](docs/user-guide.md) · [Deployment](docs/deployment.md) · [Testing](docs/testing.md) · [Migrations](docs/migrations.md) · [Anomaly profiles](docs/profiles.md) · [Experimental classifier](docs/experimental-classifier.md) · [Licensing](docs/licensing.md) · [Recovery record](RECOVERY.md) · [Engineering report](COMPLETION.md)
+[Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [User guide](docs/user-guide.md) · [Deployment](docs/deployment.md) · [Cloud deployment](docs/cloud-deployment.md) · [Testing](docs/testing.md) · [Migrations](docs/migrations.md) · [Anomaly profiles](docs/profiles.md) · [Experimental classifier](docs/experimental-classifier.md) · [Licensing](docs/licensing.md) · [Recovery record](RECOVERY.md) · [Engineering report](COMPLETION.md)
 
 ## Licence
 

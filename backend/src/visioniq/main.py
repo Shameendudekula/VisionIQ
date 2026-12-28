@@ -14,12 +14,17 @@ from visioniq import __version__
 from visioniq.api.v1.router import api_router
 from visioniq.core.config import ProcessRole, Settings, get_settings
 from visioniq.core.errors import register_exception_handlers
+from visioniq.core.limits import ClientRateLimitMiddleware
 from visioniq.core.logging import configure_logging, get_logger
 from visioniq.core.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
 from visioniq.core.request_limits import BodySizeLimitMiddleware
 from visioniq.core.resources import AppResources, create_redis
+from visioniq.core.security.client_address import EdgeProxy, TrustedProxies
 from visioniq.core.security.cookies import CookiePolicy
 from visioniq.core.security.csrf import CSRF_HEADER, CsrfMiddleware
+from visioniq.core.security.direct_upload import TICKET_HEADER as UPLOAD_TICKET_HEADER
+from visioniq.core.security.direct_upload import DirectUploadMiddleware
+from visioniq.core.security.edge import EdgeProxyMiddleware
 from visioniq.core.security.keys import SecurityKeys
 from visioniq.db.session import create_engine, create_session_factory
 from visioniq.modules.analysis.queue import CeleryJobQueue
@@ -92,7 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     security_keys = SecurityKeys.from_settings(settings)
     app.state.security_keys = security_keys
-    if not settings.trusted_proxies:
+    if not settings.trusted_proxies and settings.edge_proxy_secret is None:
         # Development/test only (production requires trusted proxies): every request reaches the
         # API through the Next.js proxy, so there is no per-user address to limit by.
         logger.info("ip_rate_limiting_disabled", reason="no_trusted_proxy")
@@ -123,10 +128,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         # Content-Disposition carries an upload's file name (raw-body uploads, /api/v1/media).
-        allow_headers=["Content-Type", "Content-Disposition", REQUEST_ID_HEADER, CSRF_HEADER],
+        allow_headers=[
+            "Content-Type",
+            "Content-Disposition",
+            REQUEST_ID_HEADER,
+            CSRF_HEADER,
+            UPLOAD_TICKET_HEADER,
+        ],
         expose_headers=[REQUEST_ID_HEADER],
         max_age=600,
     )
+    if settings.edge_proxy_secret is not None:
+        # Outside CORS: a request that skipped the edge is refused before anything else runs.
+        app.add_middleware(
+            EdgeProxyMiddleware,
+            edge=EdgeProxy(settings.edge_proxy_secret.get_secret_value()),
+        )
+    if settings.api_requests_per_minute is not None:
+        # Before everything but the request context: a flood is refused at the door.
+        app.add_middleware(
+            ClientRateLimitMiddleware,
+            per_minute=settings.api_requests_per_minute,
+            trusted=TrustedProxies(settings.trusted_proxies),
+            edge=EdgeProxy(settings.edge_proxy_secret.get_secret_value())
+            if settings.edge_proxy_secret is not None
+            else None,
+        )
+    if settings.direct_upload_enabled:
+        # Outside the edge and CSRF checks, which it replaces for a redeemed upload ticket only.
+        app.add_middleware(DirectUploadMiddleware, allowed_origins=settings.cors_origins)
     app.add_middleware(RequestContextMiddleware)
 
     app.include_router(api_router)

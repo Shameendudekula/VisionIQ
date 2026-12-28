@@ -31,7 +31,7 @@ from visioniq.ml.errors import ModelLoadError, ModelNotLoadedError  # noqa: E402
 from visioniq.ml.registry import REGISTRY  # noqa: E402
 from visioniq.ml.rfdetr_adapter import RFDETRDetector  # noqa: E402
 from visioniq.ml.types import InferenceParams  # noqa: E402
-from visioniq.ml.weights import verified_weights  # noqa: E402
+from visioniq.ml.weights import verified_weights, weights_path  # noqa: E402
 
 pytestmark = [
     pytest.mark.model,
@@ -80,7 +80,18 @@ def no_network_and_no_pyav(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         sys.meta_path.remove(blocker)
 
 
+def approved_weights(spec: Any) -> Path:
+    """The verified, approved weights, which tests never download (module docstring). Absent:
+    the test cannot run and says which file it needs; present but altered: it fails."""
+    path = weights_path(spec, CACHE)
+    if not path.is_file():
+        pytest.skip(f"needs the approved weights {path.name} in {CACHE} (never downloaded here)")
+    return verified_weights(spec, CACHE)
+
+
 def sample_images(count: int) -> list[Image.Image]:
+    if not SUBSET.is_dir():
+        pytest.skip(f"needs the COCO subset in {SUBSET} (scripts/coco_val2017_subset.py prepare)")
     manifest = json.loads(MANIFEST.read_text())
     entries = manifest["images"][:count]
     return [Image.open(SUBSET / entry["file_name"]).convert("RGB") for entry in entries]
@@ -95,7 +106,7 @@ def test_real_predictions_satisfy_the_contract(
     spec = REGISTRY[key]
     detector = RFDETRDetector(
         spec,
-        weights_path=verified_weights(spec, CACHE),
+        weights_path=approved_weights(spec),
         runtime=runtime,  # type: ignore[arg-type]
     )
     with pytest.raises(ModelNotLoadedError):
@@ -125,7 +136,7 @@ def test_a_tampered_weights_file_is_never_loaded(tmp_path: Path) -> None:
     spec = REGISTRY["detect-rfdetr-nano-coco"]
     assert spec.weights is not None
     copy = tmp_path / spec.weights.filename
-    shutil.copyfile(verified_weights(spec, CACHE), copy)
+    shutil.copyfile(approved_weights(spec), copy)
     with copy.open("r+b") as handle:
         handle.seek(1024)
         handle.write(b"\x00" * 16)
@@ -137,7 +148,7 @@ def test_a_tampered_weights_file_is_never_loaded(tmp_path: Path) -> None:
 
 def test_inputs_other_than_rgb_images_are_refused() -> None:
     spec = REGISTRY["detect-rfdetr-nano-coco"]
-    detector = RFDETRDetector(spec, weights_path=verified_weights(spec, CACHE))
+    detector = RFDETRDetector(spec, weights_path=approved_weights(spec))
     detector.load("cpu")
     try:
         for bad in (Image.new("L", (32, 32)), "https://example.com/image.jpg"):

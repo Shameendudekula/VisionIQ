@@ -14,6 +14,7 @@ production rejects login and registration before any Redis, database or hashing 
 development and test skip IP-based limits (account-based limits still apply).
 """
 
+import hmac
 import ipaddress
 import time
 from collections.abc import Callable, Iterable
@@ -91,7 +92,49 @@ def _usable_client(address: IPAddress) -> bool:
     return not (address.is_unspecified or address.is_multicast)
 
 
-def resolve_client_address(scope: Scope, trusted: TrustedProxies) -> ClientAddress:
+EDGE_SECRET_HEADER: Final = "x-visioniq-edge"
+EDGE_CLIENT_HEADER: Final = "x-real-ip"
+EDGE_EXEMPT_PREFIX: Final = "/api/v1/health"
+
+
+class EdgeProxy:
+    """An attested edge proxy (Vercel): it proves itself with a shared secret header and reports
+    the visitor's address in ``X-Real-IP``, which it overwrites on every request. Its own address
+    is not fixed, so it cannot be a :class:`TrustedProxies` entry."""
+
+    def __init__(self, secret: str | None) -> None:
+        self._secret = secret.encode() if secret else None
+
+    def __bool__(self) -> bool:
+        return self._secret is not None
+
+    def attested(self, headers: Headers) -> bool:
+        values = headers.getlist(EDGE_SECRET_HEADER)
+        return (
+            self._secret is not None
+            and len(values) == 1
+            and hmac.compare_digest(values[0].encode(), self._secret)
+        )
+
+
+def _edge_address(scope: Scope, edge: EdgeProxy) -> ClientAddress:
+    headers = Headers(scope=scope)
+    if not edge.attested(headers):
+        return ClientAddress(None, ClientIpUnavailable.BYPASSED_PROXY)
+    values = headers.getlist(EDGE_CLIENT_HEADER)
+    if not values:
+        return ClientAddress(None, ClientIpUnavailable.FORWARDED_MISSING)
+    address = _parse_ip(values[0].strip()) if len(values) == 1 else None
+    if address is None or not _usable_client(address):
+        return ClientAddress(None, ClientIpUnavailable.FORWARDED_INVALID)
+    return ClientAddress(address)
+
+
+def resolve_client_address(
+    scope: Scope, trusted: TrustedProxies, edge: EdgeProxy | None = None
+) -> ClientAddress:
+    if edge:
+        return _edge_address(scope, edge)
     if not trusted:
         return ClientAddress(None, ClientIpUnavailable.NO_TRUSTED_PROXY)
     client = scope.get("client")

@@ -11,7 +11,8 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Request, Response, status
 from sqlalchemy import select
 
-from visioniq.api.deps import DbSessionDep
+from visioniq.api.deps import DbSessionDep, ResourcesDep, SettingsDep
+from visioniq.core.limits import check_runtime_allowance
 from visioniq.core.pagination import CURSOR_MAX_LENGTH, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from visioniq.core.security.cookies import no_store
 from visioniq.modules.analysis.dependencies import AnalysisServiceDep
@@ -38,11 +39,14 @@ async def submit_analysis(
     response: Response,
     scope: CurrentWorkspaceDep,
     service: AnalysisServiceDep,
+    settings: SettingsDep,
+    resources: ResourcesDep,
 ) -> AnalysisItem:
     """202 with the ``queued`` job. 404 for a media item that is not in this workspace;
     422 ``model_not_available``; 429 ``active_job_limit`` (no ``Retry-After``); 503 when the job
     could not be queued (the job is then recorded as ``failed``, ``queue_unavailable``)."""
     no_store(response)
+    await check_runtime_allowance(resources.redis, settings)
     job = await service.submit(scope, body)
     response.headers["Location"] = f"{request.url.path}/{job.id}"
     return AnalysisItem.of(job)

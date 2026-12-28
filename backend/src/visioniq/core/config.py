@@ -185,6 +185,18 @@ class Settings(BaseSettings):
         ),
     )
 
+    edge_proxy_secret: SecretStr | None = Field(
+        default=None,
+        repr=False,
+        description=(
+            "Attested edge proxy (cloud deployments behind Vercel, docs/cloud-deployment.md): a "
+            "shared secret (at least 32 characters) the edge sets in X-VisionIQ-Edge on every "
+            "proxied request. When set, HTTP requests without it are refused, and the client "
+            "address is the edge's X-Real-IP on requests that carry it. Replaces "
+            "VISIONIQ_TRUSTED_PROXIES where the proxy's address is not fixed."
+        ),
+    )
+
     # ── Security ───────────────────────────────────────────────
     secret_key: SecretStr | None = Field(
         default=None,
@@ -280,6 +292,11 @@ class Settings(BaseSettings):
         repr=False,
         description="Required. The PostgreSQL URL; there is no default (see backend/.env.example).",
     )
+    # A direct (unpooled) URL for the LISTEN connections of the relay and the notifier. LISTEN
+    # needs a session, which a transaction-mode pooler (Neon's "-pooler" host, PgBouncer) cannot
+    # give: notifications would never arrive and dispatch would fall back to the safety sweep.
+    # Unset: the database URL above, which is direct locally.
+    database_listen_url: PostgresDsn | None = Field(default=None, repr=False)
     database_pool_size: int = Field(default=5, ge=1, le=50)
     database_max_overflow: int = Field(default=5, ge=0, le=50)
     database_connect_timeout_s: int = Field(default=5, ge=1, le=60)
@@ -338,6 +355,72 @@ class Settings(BaseSettings):
 
     # ── Health checks ──────────────────────────────────────────
     health_check_timeout_s: float = Field(default=2.0, gt=0, le=30)
+
+    # ── Scale-to-zero deployment (docs/cloud-deployment.md) ────
+    # Every default keeps the local Docker Compose behaviour; the cloud profile overrides them.
+    # The job relay sweeps the job table at least this often even without a NOTIFY wake-up. At
+    # most 60 s, so a dispatched job whose message was lost is re-sent on time (dispatch.py).
+    relay_sweep_s: float = Field(default=0.35, ge=0.05, le=60)
+    # The notifier looks for due emails at least this often (new emails also wake it by NOTIFY).
+    notifier_poll_s: float = Field(default=5.0, ge=1, le=600)
+    # On demand: the ML runtime may be scaled to zero. A job or live session then records a wake
+    # request under `ml_wake_key` (watched by the platform's autoscaler) and model availability
+    # falls back to the runtime's last published capability snapshot while no worker is running.
+    ml_on_demand: bool = False
+    ml_wake_key: str = Field(default="visioniq:ml-wake", pattern=r"^[A-Za-z0-9:_-]{1,64}$")
+    # The ML runtime withdraws its wake request after this long with nothing to do.
+    ml_idle_s: int = Field(default=180, ge=30, le=3600)
+    # Local file the ML processes touch when they do work (jobs, frames, camera requests); the
+    # ML supervisor reads its age to decide whether the runtime is busy, without Redis commands.
+    ml_activity_file: Path = Path("/tmp/visioniq-ml.activity")
+    # Safety limit: the supervisor stops renewing wake requests after this long busy without a
+    # break (a message that crashes its worker on every delivery cannot keep a replica for ever).
+    ml_max_busy_s: int = Field(default=2 * 60 * 60, ge=600, le=24 * 60 * 60)
+    # Quiet broker mode: no Celery events, remote control, heartbeats, gossip or mingle, so an
+    # idle worker sends far fewer Redis commands. Off locally (the Compose health check uses
+    # `celery inspect ping`, which needs remote control).
+    celery_quiet: bool = False
+    # How often workers publish model status reports (their TTL is three times this).
+    worker_report_interval_s: float = Field(default=8, ge=2, le=120)
+    # The camera channel worker's blocking-pop timeout on its Redis queue.
+    # Below the channel worker's 30 s stale-heartbeat limit (one heartbeat per poll at most).
+    channel_poll_s: float = Field(default=1.0, ge=0.1, le=20)
+    # Single-use WebSocket tickets (POST /live/ws-ticket): lifetime in seconds.
+    live_ws_ticket_ttl_s: int = Field(default=30, ge=5, le=120)
+
+    # ── Deployment safeguards (visioniq.core.limits; docs/cloud-deployment.md#safeguards) ──
+    # All off by default (local Compose unchanged). They bound what a hosted demo can spend.
+    # Refuse new jobs, model fits and live sessions, and never wake the ML runtime.
+    inference_paused: bool = False
+    # Unfinished jobs across every workspace (the queue's capacity).
+    max_active_jobs_total: int | None = Field(default=None, ge=1, le=10_000)
+    # Jobs created per calendar month (UTC) across the deployment.
+    monthly_job_budget: int | None = Field(default=None, ge=1, le=10_000_000)
+    # Live-camera seconds per calendar month (UTC): the deployment's, and each user's.
+    live_monthly_budget_s: int | None = Field(default=None, ge=60, le=100_000_000)
+    live_user_monthly_budget_s: int | None = Field(default=None, ge=60, le=100_000_000)
+    # Seconds the on-demand ML runtime may run per calendar month (UTC), counted by the runtime
+    # itself while it is up (idle tails included: they are billed too). When used, no wake-up is
+    # sent or renewed and new jobs, fits and live sessions are refused until the month ends.
+    ml_monthly_runtime_budget_s: int | None = Field(default=None, ge=600, le=100_000_000)
+    # Live sessions open at once across the deployment.
+    live_max_sessions_total: int | None = Field(default=None, ge=1, le=1000)
+    # The per-frame HTTP endpoint (POST /api/v1/live). Off in the cloud: every camera mode then
+    # runs over the WebSocket, where the live limits above apply.
+    live_http_enabled: bool = True
+    # HTTP requests per client address per minute, counted in the API process.
+    api_requests_per_minute: int | None = Field(default=None, ge=10, le=100_000)
+    # Uploads straight to the API's own address with a single-use ticket, bypassing the edge
+    # proxy (visioniq.core.security.direct_upload). Off locally; the cloud profile enables it.
+    direct_upload_enabled: bool = False
+    direct_upload_ticket_ttl_s: int = Field(default=120, ge=10, le=900)
+
+    @field_validator("edge_proxy_secret")
+    @classmethod
+    def _edge_secret_length(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < 32:
+            raise ValueError("must be at least 32 characters")
+        return value
 
     @field_validator("cors_origins", "trusted_proxies", mode="before")
     @classmethod
@@ -490,9 +573,14 @@ class Settings(BaseSettings):
             problems.append("VISIONIQ_CORS_ORIGINS must list only https:// origins in production")
         if self.secret_key is None:
             problems.append("VISIONIQ_SECRET_KEY is required in production")
-        if not self.trusted_proxies:
+        if not self.trusted_proxies and self.edge_proxy_secret is None:
             problems.append(
                 "VISIONIQ_TRUSTED_PROXIES is required in production (the reverse proxy's address)"
+                " unless VISIONIQ_EDGE_PROXY_SECRET is set"
+            )
+        if self.trusted_proxies and self.edge_proxy_secret is not None:
+            problems.append(
+                "Set either VISIONIQ_TRUSTED_PROXIES or VISIONIQ_EDGE_PROXY_SECRET, not both"
             )
         networks = [
             entry

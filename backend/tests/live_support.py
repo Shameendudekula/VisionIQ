@@ -6,7 +6,7 @@ import io
 import json
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -19,8 +19,8 @@ from visioniq.core.config import Settings
 from visioniq.ml.manager import ModelManager
 from visioniq.modules.live import protocol
 from visioniq.modules.live.detector import create_model
-from visioniq.modules.model_catalog.status import report_key
-from visioniq.worker.channel import LiveEngine, LiveWorker, live_models
+from visioniq.modules.model_catalog.status import ModelReport, WorkerReport, report_key
+from visioniq.worker.channel import CameraModes, LiveEngine, LiveWorker, live_models
 from visioniq.worker.model_status import StatusReporter
 
 
@@ -109,9 +109,12 @@ class RunningWorker:
 
 
 @contextmanager
-def running_live_worker(settings: Settings) -> Iterator[RunningWorker]:
+def running_live_worker(
+    settings: Settings, *, modes: CameraModes | None = None, verified: Sequence[str] = ()
+) -> Iterator[RunningWorker]:
     """A live worker thread with the settings' models (the fake when enabled), reporting itself
-    like a real one. Its Redis keys are removed afterwards."""
+    like a real one. Its Redis keys are removed afterwards. ``modes`` replaces the camera-mode
+    functions; ``verified`` names models whose weights the report claims are verified."""
     assert_is_test_redis(TEST_REDIS_URL)
     redis = SyncRedis.from_url(TEST_REDIS_URL, socket_timeout=5, socket_connect_timeout=2)
     identity = f"test-live-{uuid.uuid4().hex[:12]}"
@@ -124,6 +127,7 @@ def running_live_worker(settings: Settings) -> Iterator[RunningWorker]:
         "cpu",
         max_frame_bytes=settings.live_max_frame_bytes,
         max_frame_pixels=settings.live_max_frame_pixels,
+        modes=modes,
     )
     reporter = StatusReporter(
         redis,
@@ -137,6 +141,11 @@ def running_live_worker(settings: Settings) -> Iterator[RunningWorker]:
         sessions=lambda: engine.session_count,
     )
     reporter.publish()
+    if verified:
+        report = WorkerReport.model_validate_json(redis.get(report_key(identity)) or b"")
+        for key in verified:
+            report.models[key] = ModelReport(weights="verified")
+        redis.set(report_key(identity), report.model_dump_json(), ex=60)
     worker = LiveWorker(redis, engine, worker=identity)
     stop = threading.Event()
     thread = threading.Thread(target=worker.run, args=(stop,), name="live-worker", daemon=True)

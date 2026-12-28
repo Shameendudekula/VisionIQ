@@ -1,4 +1,4 @@
-from visioniq.ml.catalogue import CLS, DET, FILES, SHA256, TASKS, checkpoint
+from visioniq.ml.catalogue import CLS, DET, FILES, SHA256, TASKS, TORCHVISION_VERSION, checkpoint
 from visioniq.ml.registry import COCO_CLASS_NAMES
 from visioniq.modules.model_catalog.labels import IMAGENET
 
@@ -22,7 +22,7 @@ class ModelSpec:
             else ()
         )
         self.framework = "torchvision" if self.digest else "classical"
-        self.framework_version = "0.24.0" if self.digest else "v1"
+        self.framework_version = TORCHVISION_VERSION if self.digest else "v1"
         self.variant = "COCO V1" if key == DET else "ImageNet V2" if self.digest else "v1"
         self.license = "BSD-3-Clause (torchvision code)" if self.digest else "Project code"
         self.approved_use = "local evaluation"

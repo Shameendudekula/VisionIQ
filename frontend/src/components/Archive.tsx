@@ -1,6 +1,6 @@
 "use client";
 import {useEffect, useState} from "react";
-import {API, api} from "@/lib/api";
+import {API, api, upload} from "@/lib/api";
 
 type Clip = {id:string; display_name:string; content_type:string};
 export default function Archive({file, select}:{file?:File; select:(file:File)=>void}) {
@@ -24,8 +24,8 @@ export default function Archive({file, select}:{file?:File; select:(file:File)=>
       report("");
       if(action==="store" && file){
         if(file.size>64*1024**2) throw Error("The archive limit is 64 MiB.");
-        const saved=await api<Clip>("/media/containers",{
-          method:"POST",body:file,headers:{"Content-Type":file.type,
+        const saved=await upload<Clip>("/media/containers",{
+          body:file,headers:{"Content-Type":file.type,
           "Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(file.name)}
         });
         choose(saved.id);

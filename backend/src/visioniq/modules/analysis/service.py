@@ -22,8 +22,9 @@ from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from visioniq.core.config import Settings
-from visioniq.core.errors import NotFoundError, ServiceUnavailableError
+from visioniq.core.errors import AppError, NotFoundError, ServiceUnavailableError
 from visioniq.core.ids import uuid7
+from visioniq.core.limits import check_job_capacity
 from visioniq.core.logging import get_logger
 from visioniq.core.pagination import Cursor, decode_cursor, encode_cursor
 from visioniq.modules.analysis import statements
@@ -111,6 +112,11 @@ class AnalysisService:
         if (unfinished or 0) >= self._settings.max_active_jobs_per_workspace:
             await session.rollback()
             raise ActiveJobLimitError
+        try:
+            await check_job_capacity(session, self._settings)
+        except AppError:
+            await session.rollback()
+            raise
         job = AnalysisJob(
             id=uuid7(),
             retry_of_id=retry_of_id,

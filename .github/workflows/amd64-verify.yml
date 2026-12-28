@@ -1,0 +1,99 @@
+name: AMD64 verification
+# Native Linux x86_64 checks of the pinned ML runtime (docs/cloud-deployment.md#amd64), run by
+# hand, or by a push to a validate/* branch: it downloads about 0.4 GB of wheels and checkpoints
+# and builds both images. (workflow_dispatch works only once the file is on the default branch.)
+on:
+  workflow_dispatch:
+  push:
+    branches: ['validate/**']
+permissions: {contents: read}
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        env: {POSTGRES_USER: visioniq, POSTGRES_DB: visioniq_test, POSTGRES_HOST_AUTH_METHOD: trust}
+        ports: ["5432:5432"]
+      redis:
+        image: redis:8-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+        ports: ["6379:6379"]
+    env:
+      VISIONIQ_TEST_DATABASE_URL: postgresql+psycopg://visioniq@127.0.0.1:5432/visioniq_test
+      VISIONIQ_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+    steps:
+      - name: The runner is native x86_64
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          grep -m1 'model name' /proc/cpuinfo
+          nproc
+          free -m
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - name: Locate checkpoint cache
+        run: echo "VISIONIQ_MODEL_CACHE=$RUNNER_TEMP/visioniq-models" >> "$GITHUB_ENV"
+      - name: Restore checkpoints
+        id: checkpoints
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/visioniq-models/hub/checkpoints
+          key: torchvision-checkpoints-v1-${{ hashFiles('.github/checkpoints.sha256') }}
+      - name: Download checkpoints
+        if: steps.checkpoints.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          dest="$VISIONIQ_MODEL_CACHE/hub/checkpoints"
+          mkdir -p "$dest"
+          while read -r _ name; do
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 \
+              -o "$dest/$name.part" "https://download.pytorch.org/models/$name"
+            mv "$dest/$name.part" "$dest/$name"
+          done < .github/checkpoints.sha256
+      - name: Verify checkpoints
+        run: |
+          set -euo pipefail
+          (cd "$VISIONIQ_MODEL_CACHE/hub/checkpoints" && sha256sum --strict -c "$GITHUB_WORKSPACE/.github/checkpoints.sha256")
+      # The checkpoints stay in the runner and its cache: never uploaded as artifacts.
+      - name: Install the locked runtime, verifying every wheel's hash
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          python -c "import tomllib; d=tomllib.load(open('pyproject.toml','rb'))['project']; print(*d['dependencies'], *d['optional-dependencies']['ml-cpu'], sep='\n')" > "$RUNNER_TEMP/requirements.txt"
+          python -m pip install --require-hashes -c requirements-linux-amd64.lock \
+            --extra-index-url https://download.pytorch.org/whl/cpu -r "$RUNNER_TEMP/requirements.txt"
+          python -m pip install --no-deps -e .
+          python -m pip install 'pytest>=8,<9' 'pytest-asyncio>=1.5.0' 'pytest-cov>=5,<7' 'pathspec>=0.12,<2'
+          python -m pip check
+          python -c "import torch, torchvision, platform; print(platform.machine(), torch.__version__, torchvision.__version__); assert torch.__version__ == '2.9.1+cpu'; print(torch.__config__.show())"
+      - name: Genuine inference, memory, and mapped versus private weights
+        working-directory: backend
+        run: python scripts/platform_check.py | tee "$RUNNER_TEMP/platform-check.json"
+      - name: ML tests (mapped loading, both live transports with the real models)
+        working-directory: backend
+        run: python -m pytest -q tests/test_ml_mmap.py tests/test_live_modes_real.py tests/test_ml_core.py tests/test_ml_runtime.py
+      - name: Backend test suite
+        working-directory: backend
+        run: python -m pytest -q -rs
+      - name: Build the backend image (ML) and the web image for linux/amd64
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 --build-arg INSTALL_ML=true -t visioniq-backend:amd64 backend
+          docker build --platform linux/amd64 -t visioniq-frontend:amd64 frontend
+          docker image inspect --format '{{index .RepoTags 0}} {{.Os}}/{{.Architecture}} {{.Size}} bytes' visioniq-backend:amd64 visioniq-frontend:amd64
+      - name: Inference inside the image, weights mounted read-only
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/amd64 --memory 3g \
+            -e VISIONIQ_MODEL_CACHE=/models -v "$VISIONIQ_MODEL_CACHE:/models:ro" \
+            -v "$GITHUB_WORKSPACE/backend/scripts:/scripts:ro" -v "$GITHUB_WORKSPACE/demo/samples:/samples:ro" \
+            visioniq-backend:amd64 sh -c 'pip check && python /scripts/platform_check.py /samples/*.jpg' \
+            | tee "$RUNNER_TEMP/platform-check-image.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amd64-measurements
+          path: |
+            ${{ runner.temp }}/platform-check.json
+            ${{ runner.temp }}/platform-check-image.json

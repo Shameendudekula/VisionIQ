@@ -3,21 +3,27 @@ import { useState, useEffect } from "react";
 import Shell from "@/components/Shell";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { runtimeState } from "@/lib/runtime";
 import type { Job } from "@/lib/types";
 function History() {
   const [q, query] = useState(""),
     [state, filter] = useState(""),
     [offset, page] = useState(0),
     [jobs, set] = useState<Job[]>(),
-    [error, fail] = useState("");
+    [error, fail] = useState(""),
+    [starting, setStarting] = useState(false);
   useEffect(() => { query(new URLSearchParams(location.search).get("q") || ""); }, []);
   useEffect(() => {
     let closed = false, timer: number;
     async function load() {
       try {
         const rows = await api<Job[]>("/jobs?q=" + encodeURIComponent(q) + "&status=" + state + "&offset=" + offset);
+        // Queued work on a cloud deployment may be waiting for inference to start on demand.
+        const waiting = rows.some(j => j.state === "queued")
+          ? await runtimeState().then(r => r.on_demand && !r.ready.jobs, () => false) : false;
         if (!closed) {
           set(rows);
+          setStarting(waiting);
           fail("");
           timer = window.setTimeout(load, 5000);
         }
@@ -42,6 +48,9 @@ function History() {
       </label>
     </div>
     {error && <p role="alert">{error}</p>}
+    {starting && <p role="status" className="muted">
+      The inference service is starting. Queued analyses begin automatically, usually within three minutes.
+    </p>}
     {!jobs ? "Loading…" : !jobs.length ? "No matching analyses" : jobs.map(j => <Link className="panel row" key={j.id} href={"/jobs/" + j.id}>
       <b>#{j.id} · {j.task}</b>
       {j.model_name}

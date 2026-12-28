@@ -54,8 +54,8 @@ SQLAlchemy,2.1.10,MIT
 starlette,1.10.0,BSD-3-Clause
 structlog,26.1.0,MIT OR Apache-2.0
 sympy,1.14.0,BSD License
-torch,2.9.0+cpu,BSD-3-Clause
-torchvision,0.24.0,BSD
+torch,2.9.1+cpu,BSD-3-Clause
+torchvision,0.24.1,BSD
 typing-inspection,0.4.5,MIT
 typing_extensions,4.16.0,PSF-2.0
 tzlocal,5.4.5,MIT

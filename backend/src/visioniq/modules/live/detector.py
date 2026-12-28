@@ -7,7 +7,7 @@ from PIL.Image import Image
 
 from visioniq.core.config import Settings
 from visioniq.ml.base import DetectionModel
-from visioniq.ml.catalogue import DET, FILES, available, checkpoint
+from visioniq.ml.catalogue import DET, FILES, TORCHVISION_VERSION, available, checkpoint
 from visioniq.ml.devices import Device
 from visioniq.ml.registry import COCO_CLASS_NAMES
 from visioniq.ml.types import Detection, DetectionOutput, InferenceParams, ModelSpec, Task, Timings
@@ -21,7 +21,7 @@ def live_models(settings: Settings) -> dict[str, ModelSpec]:
             task=Task.DETECTION,
             display_name="Faster R-CNN ResNet-50 FPN V2",
             framework="torchvision",
-            framework_version="0.24.0",
+            framework_version=TORCHVISION_VERSION,
             variant="COCO V1",
             license="Local evaluation only",
             approved_use="local evaluation",

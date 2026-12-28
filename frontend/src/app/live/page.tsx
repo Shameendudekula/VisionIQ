@@ -2,8 +2,9 @@
 import Link from "next/link";
 import { CameraOff, ScanLine, Video, Square, Focus, Cuboid, SlidersHorizontal } from "lucide-react";
 import ItemMatcher, {type Crop} from "@/components/ItemMatcher";
-import {stableBoxes, type ClassVote} from "@/lib/liveMatch";
-import { openTracking } from "@/lib/channel";
+import {stableBoxes} from "@/lib/liveMatch";
+import { LIVE_DETECTOR, LIVE_TRANSPORT, openLive, type LiveResult } from "@/lib/channel";
+import { ensureRuntime } from "@/lib/runtime";
 import Shell from "@/components/Shell";
 import { boxes } from "@/components/Results";
 import { api } from "@/lib/api";
@@ -14,8 +15,11 @@ type Workers = {
   workers: {role: string; models: {key: string; weights: string; error: string | null}[]}[];
 };
 
+// Over the WebSocket every mode is served by the live worker, which reports the detector.
+const socketRole = (tracking: boolean) => tracking || LIVE_TRANSPORT === "websocket";
+
 async function checkLive(matching: boolean, tracking: boolean, trained: boolean, signal: AbortSignal) {
-  const key = matching ? "resnet50" : "fasterrcnn-resnet50-fpn-v2";
+  const key = matching ? "resnet50" : LIVE_DETECTOR;
   const name = matching ? "ResNet-50" : "Faster R-CNN";
   const [models, report] = await Promise.all([
     api<Model[]>("/models", {signal, cache: "no-store"}),
@@ -25,9 +29,10 @@ async function checkLive(matching: boolean, tracking: boolean, trained: boolean,
     throw Error(name + " is missing or failed verification. Restore the approved checkpoint and retry.");
   if (trained && !models.some(m => m.id === key && m.trained_labels?.length))
     throw Error("The generated training data is unavailable. Try Detect common objects.");
-  const role = tracking ? "live" : "frame";
+  const role = socketRole(tracking) ? "live" : "frame";
+  const workerKey = role === "live" ? LIVE_DETECTOR : key;
   const workerReady = report.status_available && report.workers.some(w =>
-    w.role === role && w.models.some(m => m.key === key && m.weights === "verified" && !m.error)
+    w.role === role && w.models.some(m => m.key === workerKey && m.weights === "verified" && !m.error)
   );
   if (!workerReady)
     throw Error((tracking ? "Tracking" : "Live inference") + " is unavailable. Check the worker in Model Lab and retry.");
@@ -127,6 +132,8 @@ function Camera() {
     notify("Checking model and worker…");
     let openingDevice = false;
     try {
+      // A cloud deployment may have scaled inference to zero: start it and say so.
+      await ensureRuntime(socketRole(tracking) ? "live" : "frame", signal, notify);
       await checkLive(matching, tracking, trained, signal);
       if (signal.aborted) return;
       openingDevice = true;
@@ -161,8 +168,11 @@ function Camera() {
       frame.height = matching ? frame.width : Math.floor(v.videoHeight * scale);
       let previous: Detection[] = [];
       let priorThreshold = threshold.current;
-      const seen = new Map<string, Set<number>>();
-      const send = tracking ? await openTracking(signal, threshold.current) : null;
+      // Track numbers restart when a dropped connection is replaced: count them per session.
+      const seen = new Map<string, Set<string>>();
+      const send = tracking ? await openLive(signal, threshold.current, notify, {track: true}) :
+        LIVE_TRANSPORT === "websocket" ?
+          await openLive(signal, trained ? 0 : threshold.current, notify, {track: false, mode}) : null;
       let count = 0;
       const begin = performance.now();
       while (!signal.aborted) {
@@ -179,7 +189,7 @@ function Camera() {
           throw Error("Frame encoding failed");
         data.append("file", blob, "frame.jpg");
         const cutoff = trained ? 0 : threshold.current;
-        const result: {detections?: Detection[]; inference_ms: number; embedding?: number[]; prediction?: ClassVote; unconfirmed?: number} =
+        const result: Partial<LiveResult> & {inference_ms: number} =
           send ? await send(blob, count, cutoff) :
             await api("/live?threshold=" + cutoff + (mode === "detect" ? "" : "&mode=" + mode),
               {method: "POST", body: data, signal});
@@ -208,8 +218,8 @@ function Camera() {
           if (tracking) {
             for (const d of visible) {
               if (d.track == null) continue;
-              const ids = seen.get(d.label) ?? new Set<number>();
-              ids.add(d.track);
+              const ids = seen.get(d.label) ?? new Set<string>();
+              ids.add((result.epoch ?? 0) + ":" + d.track);
               seen.set(d.label, ids);
             }
             totals(Object.fromEntries(Array.from(seen, ([name, ids]) => [name, ids.size])));
@@ -341,7 +351,9 @@ function Camera() {
       </>}
     </section>
     <details className="studio-details"><summary>Frame handling and timeouts</summary>
-      <p>Redis expires pending HTTP frames in 10 seconds. Tracking uses a private WebSocket queue with a 90-second inactivity limit.</p>
+      <p>{LIVE_TRANSPORT === "websocket" ?
+        "Frames travel over one private WebSocket session per camera, one frame at a time. A dropped connection is retried up to three times. Sessions end after a minute without frames and at the deployment's time limit." :
+        "Redis expires pending HTTP frames in 10 seconds. Tracking uses a private WebSocket queue with a 90-second inactivity limit."}</p>
     </details>
   </div>;
 }

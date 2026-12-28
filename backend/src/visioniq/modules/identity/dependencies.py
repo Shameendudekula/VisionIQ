@@ -12,6 +12,7 @@ from visioniq.api.deps import DbSessionDep, SettingsDep
 from visioniq.core.errors import NotFoundError
 from visioniq.core.security.client_address import ClientAddress, resolve_client_address
 from visioniq.core.security.cookies import request_cookies
+from visioniq.core.security.direct_upload import STATE_SESSION as DIRECT_UPLOAD_SESSION
 from visioniq.core.security.session_tokens import session_token_hash_from_cookie
 from visioniq.modules.identity.errors import UnauthenticatedError
 from visioniq.modules.identity.models import User
@@ -39,8 +40,9 @@ IdentityServiceDep = Annotated[IdentityService, Depends(get_identity_service)]
 
 
 def get_client_address(request: Request, auth: AuthDep) -> ClientAddress:
-    """The client IP from the trusted-proxy chain only (Uvicorn's proxy headers are off)."""
-    return resolve_client_address(request.scope, auth.trusted_proxies)
+    """The client IP from the trusted-proxy chain or the attested edge proxy only (Uvicorn's
+    proxy headers are off)."""
+    return resolve_client_address(request.scope, auth.trusted_proxies, auth.edge_proxy)
 
 
 ClientAddressDep = Annotated[ClientAddress, Depends(get_client_address)]
@@ -57,8 +59,12 @@ async def get_current_user(
 ) -> CurrentUser:
     """A valid session: well-formed cookie, known, not revoked, within its absolute and idle
     lifetime, and belonging to an active user with a verified address. Anything else is 401."""
-    cookies = request_cookies(request.headers)
-    token_hash = session_token_hash_from_cookie(cookies.get(auth.cookie_policy.session_name))
+    # A direct upload acts for the session its redeemed ticket was issued to (set only by
+    # visioniq.core.security.direct_upload, never from the request); otherwise the cookie.
+    token_hash = request.scope.get("state", {}).get(DIRECT_UPLOAD_SESSION)
+    if not isinstance(token_hash, bytes):
+        cookies = request_cookies(request.headers)
+        token_hash = session_token_hash_from_cookie(cookies.get(auth.cookie_policy.session_name))
     if token_hash is None:
         raise UnauthenticatedError
     user = await service.authenticate(token_hash)
