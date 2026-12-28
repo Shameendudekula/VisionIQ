@@ -5,6 +5,7 @@ images that were not evaluated, so a 20-image run reported recall of about 2 %.
 The script imports PyTorch only inside ``main()``, so it can be loaded here without it."""
 
 import importlib.util
+import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,10 +22,26 @@ def evaluation() -> ModuleType:
     spec = importlib.util.spec_from_file_location("evaluate_detector", SCRIPT)
     assert spec is not None
     assert spec.loader is not None
+    torch_before = "torch" in sys.modules  # other tests in this process may have loaded it
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert "torch" not in sys.modules
+    assert torch_before or "torch" not in sys.modules  # loading the script never imports it
     return module
+
+
+def test_loading_the_script_never_imports_torch() -> None:
+    # In a clean interpreter, so the result does not depend on what other tests imported.
+    check = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('evaluate_detector', {str(SCRIPT)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "assert 'torch' not in sys.modules, 'torch was imported'\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", check], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def truth(
