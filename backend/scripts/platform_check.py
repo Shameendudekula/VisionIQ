@@ -23,7 +23,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-SAMPLES = Path(__file__).resolve().parents[2] / "demo" / "samples"
+
+def default_samples() -> list[Path]:
+    """The demo photos, when the script runs from the repository (not mounted alone in an image)."""
+    return sorted((Path(__file__).resolve().parents[2] / "demo" / "samples").glob("*.jpg"))
 
 
 def _rss_mib() -> float:
@@ -88,7 +91,7 @@ def main(argv: list[str]) -> int:
     if argv and argv[0] == "--child":
         print(json.dumps(measure([Path(p) for p in argv[1:]])))
         return 0
-    photos = [Path(p) for p in argv] or sorted(SAMPLES.glob("*.jpg"))
+    photos = [Path(p) for p in argv] or default_samples()
     if not photos:
         raise SystemExit("no photos: pass paths or keep demo/samples next to this script")
     import PIL
