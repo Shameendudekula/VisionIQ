@@ -144,11 +144,12 @@ resource modelShare 'Microsoft.Storage/storageAccounts/fileServices/shares@2023-
 }
 
 // ── Container Apps environment: Consumption only ─────────────────────────────
-resource env 'Microsoft.App/managedEnvironments@2025-01-01' = {
+resource env 'Microsoft.App/managedEnvironments@2026-07-01' = {
   name: '${prefix}-env'
   location: location
   tags: tags
   properties: {
+    environmentMode: 'WorkloadProfiles'
     zoneRedundant: false
     workloadProfiles: [{ name: 'Consumption', workloadProfileType: 'Consumption' }]
     appLogsConfiguration: {
