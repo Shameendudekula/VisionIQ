@@ -87,7 +87,8 @@ def fit(rows: Matrix, regularization: float, minimum: float, margin: float) -> R
     targets = (y[:, None] == np.arange(len(LABELS))).astype(np.float32)
     gram = x.T @ x
     gram.flat[:: WIDTH + 1] += regularization
-    coef = np.linalg.solve(gram, x.T @ targets)
+    # float32 in and out; numpy 2.6 stubs type solve() as float64 (the cast is a no-op).
+    coef = np.linalg.solve(gram, x.T @ targets).astype(np.float32, copy=False)
     return RegionFit(coef, minimum, margin)
 
 
