@@ -82,7 +82,7 @@ jobs:
           set -euo pipefail
           docker build --platform linux/amd64 --build-arg INSTALL_ML=true -t visioniq-backend:amd64 backend
           docker build --platform linux/amd64 -t visioniq-frontend:amd64 frontend
-          docker image ls visioniq-backend:amd64 visioniq-frontend:amd64
+          docker image inspect --format '{{index .RepoTags 0}} {{.Os}}/{{.Architecture}} {{.Size}} bytes' visioniq-backend:amd64 visioniq-frontend:amd64
       - name: Inference inside the image, weights mounted read-only
         run: |
           set -euo pipefail
