@@ -15,9 +15,12 @@ RUN apt-get update \
 COPY pyproject.toml requirements-linux-arm64.lock requirements-linux-amd64.lock ./
 # Pinned per architecture: arm64 (versions) and amd64 (the same versions, with hashes, which pip
 # then verifies for every wheel). Any other architecture is refused rather than left unpinned.
+# pip honours hashes in a constraints file from 26.1, so amd64 first installs that pip by its hash.
 RUN case "$(uname -m)" in \
         aarch64) cp requirements-linux-arm64.lock /tmp/constraints.txt; echo > /tmp/pip-flags ;; \
-        x86_64) cp requirements-linux-amd64.lock /tmp/constraints.txt; echo --require-hashes > /tmp/pip-flags ;; \
+        x86_64) cp requirements-linux-amd64.lock /tmp/constraints.txt; echo --require-hashes > /tmp/pip-flags \
+            && echo "pip==26.3.1 --hash=sha256:5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb" > /tmp/pip.txt \
+            && pip install --no-deps --require-hashes -r /tmp/pip.txt ;; \
         *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac
 RUN python -c "import tomllib; print(*tomllib.load(open('pyproject.toml','rb'))['project']['dependencies'],sep='\n')" > /tmp/requirements.txt \
