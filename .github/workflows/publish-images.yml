@@ -1,0 +1,33 @@
+name: Publish images
+# Builds the API and ML images natively on linux/amd64 (the Azure Container Apps platform) and
+# pushes them to GHCR, tagged with the short commit. Run by hand from main once the AMD64
+# verification has passed. The images contain no weights and no secrets
+# (docs/cloud-deployment.md#2-images).
+on: workflow_dispatch
+permissions: {contents: read, packages: write}
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: The runner is native x86_64
+        run: test "$(uname -m)" = x86_64
+      - uses: actions/checkout@v5
+      - name: Build and push
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          tag=${GITHUB_SHA::7}
+          for image in backend ml; do
+            ml=false; [ "$image" = ml ] && ml=true
+            docker build --platform linux/amd64 --build-arg INSTALL_ML=$ml \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              -t "ghcr.io/$owner/visioniq-$image:$tag" backend
+            docker push "ghcr.io/$owner/visioniq-$image:$tag"
+            echo "ghcr.io/$owner/visioniq-$image:$tag" >> "$GITHUB_STEP_SUMMARY"
+          done
+          docker logout ghcr.io

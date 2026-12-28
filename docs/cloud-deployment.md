@@ -80,7 +80,7 @@ Run these yourself; nothing in this repository runs them. Have the Azure CLI (`a
 
 Container Apps Consumption runs `linux/amd64`. Build there, not on an ARM Mac (emulated builds are slow and are not a verification):
 
-- **Recommended:** after the AMD64 workflow has passed, build and push on a GitHub-hosted x86_64 runner (add a push step to the workflow, or run the commands below on such a machine).
+- **Recommended:** after the AMD64 verification has passed, run the **Publish images** workflow from `main` (`gh workflow run publish-images.yml --ref main`). It builds both images on a GitHub-hosted x86_64 runner and pushes `ghcr.io/<owner>/visioniq-backend:<sha7>` and `visioniq-ml:<sha7>`.
 - **From any amd64 machine** with Docker:
 
 ```sh
@@ -127,6 +127,8 @@ Import the repository with **Root Directory** `frontend`. Set these Production e
 | `NEXT_PUBLIC_DIRECT_UPLOAD_URL` | `https://<apiOrigin host>/api/v1` |
 | `VISIONIQ_API_ORIGIN` | the `apiOrigin` output, for example `https://visioniq-api.<id>.swedencentral.azurecontainerapps.io` |
 | `VISIONIQ_EDGE_SECRET` | the contents of `~/.config/visioniq/edge-secret` |
+
+**Keep it private:** Settings → Deployment Protection → Vercel Authentication → **All Deployments**. On Hobby this restricts every URL of the project, including the production `*.vercel.app` URL, to your own Vercel login (Hobby also allows one shareable link and one external user). Leave it on until hosted-inference permission is established; a reviewer link is not a licence.
 
 Only `NEXT_PUBLIC_*` values reach the browser; the edge secret is used by the routing layer only. If `VISIONIQ_EDGE_SECRET` is missing, Vercel sends the literal text `$VISIONIQ_EDGE_SECRET` and the API refuses every request, so a mistake fails closed. `webOrigin` in the Azure parameters must be exactly the Vercel production origin: it is the CORS and Origin allow-list for the WebSocket and the direct uploads.
 
