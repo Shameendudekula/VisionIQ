@@ -12,6 +12,11 @@ from sqlalchemy.orm import undefer
 from visioniq.api.deps import DbSessionDep as DB
 from visioniq.api.deps import ResourcesDep, SettingsDep
 from visioniq.core.errors import AppError, NotFoundError
+from visioniq.core.limits import (
+    InferencePausedError,
+    check_job_capacity,
+    check_runtime_allowance,
+)
 from visioniq.modules.analysis.jobs import ModelOfflineError
 from visioniq.modules.analysis.models import AnalysisJob as Job
 from visioniq.modules.analysis.models import AnomalyProfile as Profile
@@ -21,7 +26,7 @@ from visioniq.modules.analysis.states import UNFINISHED
 from visioniq.modules.identity.dependencies import CurrentWorkspaceDep as Scope
 from visioniq.modules.identity.models import Workspace
 from visioniq.modules.media.models import MediaAsset
-from visioniq.modules.model_catalog.status import availability, read_reports
+from visioniq.modules.model_catalog.status import availability, read_reports, report_options
 
 router = APIRouter(prefix="/anomaly-profiles", tags=["contrast profiles"])
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
@@ -94,8 +99,11 @@ async def get(db: DB, scope: Scope, pid: UUID) -> Profile:
 async def ensure_capacity(
     db: DB, scope: Scope, resources: ResourcesDep, settings: SettingsDep, key: str
 ) -> None:
+    if settings.inference_paused:  # before the model checks: say why, not "offline"
+        raise InferencePausedError
+    await check_runtime_allowance(resources.redis, settings)
     try:
-        reports = await read_reports(resources.redis)
+        reports = await read_reports(resources.redis, **report_options(settings))
     except RedisError:
         raise ModelOfflineError from None
     if not availability(key, reports).available:
@@ -105,6 +113,7 @@ async def ensure_capacity(
     )
     if (n or 0) >= settings.max_active_jobs_per_workspace:
         raise HTTPException(429)
+    await check_job_capacity(db, settings)
 
 
 async def describe(db: DB, p: Profile, *, details: bool = True) -> Json:

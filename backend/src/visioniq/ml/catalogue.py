@@ -5,6 +5,9 @@ from pathlib import Path
 
 DET = "fasterrcnn-resnet50-fpn-v2"
 CLS = "resnet50"
+# The PyTorch release the checkpoints are validated with (the patch release, not the local tag).
+TORCH_VERSION = "2.9.1"
+TORCHVISION_VERSION = "0.24.1"
 FILES = {DET: "fasterrcnn_resnet50_fpn_v2_coco-dd69338a.pth", CLS: "resnet50-11ad3fa6.pth"}
 SHA256 = {
     FILES[DET]: "dd69338a24b8d7381807e247652bdc356325bcbaf1cd3e092e00e0a1a58706bf",

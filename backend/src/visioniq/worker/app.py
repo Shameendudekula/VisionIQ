@@ -58,7 +58,35 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
         # We configure logging ourselves (structlog), see on_setup_logging below.
         worker_hijack_root_logger=False,
     )
+    if settings.celery_quiet:
+        app.conf.update(quiet_options())
     return app
+
+
+# Quiet broker mode (VISIONIQ_CELERY_QUIET, scale-to-zero deployments; docs/cloud-deployment.md).
+# Workers started in this mode also get QUIET_WORKER_ARGS (no heartbeat events, gossip or mingle);
+# reliability settings above are unchanged.
+QUIET_POLL_S = 20
+QUIET_RESTORE_INTERVAL_S = 60
+QUIET_WORKER_ARGS = ("--without-heartbeat", "--without-gossip", "--without-mingle")
+
+
+def quiet_options() -> dict[str, Any]:
+    return {
+        # No remote control (pidbox) and no events: nothing is published while idle.
+        "worker_enable_remote_control": False,
+        "worker_send_task_events": False,
+        "task_send_sent_event": False,
+        "broker_transport_options": {
+            "visibility_timeout": VISIBILITY_TIMEOUT_S,
+            # An idle consumer re-issues BRPOP every 20 s instead of every second; a message
+            # still wakes it at once (BRPOP returns as soon as one arrives).
+            "polling_interval": QUIET_POLL_S,
+            # Sweep for unacknowledged messages to restore every ~10 min instead of ~100 s; the
+            # visibility timeout (2 h) is far longer, so recovery is not delayed meaningfully.
+            "unacked_restore_interval": QUIET_RESTORE_INTERVAL_S,
+        },
+    }
 
 
 @setup_logging.connect

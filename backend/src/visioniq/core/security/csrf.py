@@ -29,6 +29,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from visioniq.core.errors import CsrfError, error_response, request_id_from_scope_state
 from visioniq.core.logging import get_logger
 from visioniq.core.security.cookies import CookiePolicy, request_cookies
+from visioniq.core.security.direct_upload import STATE_FLAG as DIRECT_UPLOAD_FLAG
 from visioniq.core.security.keys import hmac_sha256
 from visioniq.core.security.session_tokens import session_token_hash_from_cookie
 
@@ -108,7 +109,13 @@ class CsrfMiddleware:
         self._pre_session_paths = pre_session_paths
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["method"] in SAFE_METHODS:
+        if (
+            scope["type"] != "http"
+            or scope["method"] in SAFE_METHODS
+            # A direct upload: its single-use ticket and Origin were checked already, and it
+            # carries no cookies (visioniq.core.security.direct_upload).
+            or scope.get("state", {}).get(DIRECT_UPLOAD_FLAG) is True
+        ):
             await self.app(scope, receive, send)
             return
         reason = self._rejection_reason(scope)

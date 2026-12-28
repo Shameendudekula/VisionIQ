@@ -18,7 +18,9 @@ from redis.exceptions import RedisError
 from sqlalchemy import func, select
 
 from visioniq.api.deps import DbSessionDep, ResourcesDep, SettingsDep
+from visioniq.core.config import Settings
 from visioniq.core.errors import NotFoundError
+from visioniq.core.limits import runtime_allowance_used
 from visioniq.core.logging import get_logger
 from visioniq.core.security.cookies import no_store
 from visioniq.ml.catalogue import DET
@@ -27,8 +29,14 @@ from visioniq.modules.analysis.models import AnalysisJob
 from visioniq.modules.analysis.states import UNFINISHED, JobStatus
 from visioniq.modules.identity.dependencies import CurrentWorkspaceDep
 from visioniq.modules.model_catalog.specs import REGISTRY, ModelSpec
-from visioniq.modules.model_catalog.status import WorkerReport, availability, read_reports
+from visioniq.modules.model_catalog.status import (
+    WorkerReport,
+    availability,
+    read_reports,
+    report_options,
+)
 from visioniq.modules.performance.models import PerformanceMeasurement
+from visioniq.worker.wake import request_wake_async, wake_pending
 
 logger = get_logger(__name__)
 
@@ -210,9 +218,15 @@ def _item(spec: ModelSpec, reports: list[WorkerReport]) -> dict[str, Any]:
     }
 
 
-async def _reports(resources: Any) -> tuple[list[WorkerReport], bool]:
+async def _reports(
+    resources: Any, settings: Settings, *, snapshots: bool = True
+) -> tuple[list[WorkerReport], bool]:
+    """Live reports; in on-demand mode (and ``snapshots``) also the capability snapshot of a
+    runtime that is scaled to zero, so its models still show as available on demand."""
+    options = report_options(settings)
+    options["on_demand"] = options["on_demand"] and snapshots
     try:
-        return await read_reports(resources.redis), True
+        return await read_reports(resources.redis, **options), True
     except (RedisError, OSError, TimeoutError) as exc:
         logger.warning("model_status_unavailable", error_type=type(exc).__name__)
         return [], False
@@ -227,7 +241,7 @@ async def list_models(
     task: Annotated[str | None, Query(max_length=16)] = None,
 ) -> ModelList:
     no_store(response)
-    reports, ok = await _reports(resources)
+    reports, ok = await _reports(resources, settings)
     specs = [s for s in _catalogue(settings).values() if task is None or s.task == task]
     return ModelList(
         items=[ModelItem(**_item(spec, reports)) for spec in specs],
@@ -249,7 +263,7 @@ async def read_model(
     spec = _catalogue(settings).get(model_key)
     if spec is None:
         raise NotFoundError
-    reports, _ = await _reports(resources)
+    reports, _ = await _reports(resources, settings)
     per_frame = (
         PerformanceMeasurement.preprocess_ms
         + PerformanceMeasurement.inference_ms
@@ -291,11 +305,12 @@ async def worker_health(
     scope: CurrentWorkspaceDep,
     resources: ResourcesDep,
     session: DbSessionDep,
+    settings: SettingsDep,
 ) -> WorkerHealth:
     """Workers are listed while their last report is fresh (they expire after three missed
     reports). Framework versions and memory are what each worker measured itself."""
     no_store(response)
-    reports, ok = await _reports(resources)
+    reports, ok = await _reports(resources, settings, snapshots=False)
     now = time.time()
     counts = dict(
         (
@@ -342,3 +357,65 @@ async def worker_health(
             cancelling=int(counts.get(JobStatus.CANCELLING.value, 0)),
         ),
     )
+
+
+class RuntimeState(BaseModel):
+    on_demand: bool = Field(description="The ML runtime scales to zero and starts on request.")
+    paused: bool = Field(
+        default=False, description="Inference is paused by the operator: nothing will start."
+    )
+    allowance_used: bool = Field(
+        default=False,
+        description="The runtime has used its monthly time on this deployment: nothing will start.",
+    )
+    ready: dict[str, bool] = Field(description="Per role (jobs, frame, live): a worker is running.")
+    waking: bool = Field(description="A start was requested and has not lapsed yet.")
+
+
+async def _runtime_state(resources: Any, settings: Settings) -> RuntimeState:
+    reports, _ = await _reports(resources, settings, snapshots=False)
+    roles = {r.role for r in reports}
+    waking = allowance_used = False
+    if settings.ml_on_demand:
+        try:
+            waking = await wake_pending(resources.redis, settings.ml_wake_key)
+            allowance_used = await runtime_allowance_used(resources.redis, settings)
+        except (RedisError, OSError, TimeoutError):
+            waking = False
+    return RuntimeState(
+        on_demand=settings.ml_on_demand,
+        paused=settings.inference_paused,
+        allowance_used=allowance_used,
+        ready={role: role in roles for role in ("jobs", "frame", "live")},
+        waking=waking,
+    )
+
+
+@router.get("/runtime", summary="Whether the inference runtime is running or starting")
+async def runtime_state(
+    response: Response,
+    _scope: CurrentWorkspaceDep,
+    settings: SettingsDep,
+    resources: ResourcesDep,
+) -> RuntimeState:
+    no_store(response)
+    return await _runtime_state(resources, settings)
+
+
+@router.post("/runtime/wake", summary="Start the on-demand inference runtime")
+async def runtime_wake(
+    response: Response,
+    _scope: CurrentWorkspaceDep,
+    settings: SettingsDep,
+    resources: ResourcesDep,
+) -> RuntimeState:
+    """Signed-in users only (session and CSRF). A no-op unless the runtime is on demand; repeated
+    calls within 15 s cost nothing (``visioniq.worker.wake``)."""
+    no_store(response)
+    if settings.ml_on_demand and not settings.inference_paused:
+        try:
+            if not await runtime_allowance_used(resources.redis, settings):
+                await request_wake_async(resources.redis, settings.ml_wake_key, settings.ml_idle_s)
+        except (RedisError, OSError, TimeoutError) as exc:
+            logger.warning("ml_wake_failed", error_type=type(exc).__name__)
+    return await _runtime_state(resources, settings)

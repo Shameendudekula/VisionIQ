@@ -3,10 +3,11 @@ import { CloudUpload, SlidersHorizontal, FolderOpen } from "lucide-react";
 import Archive from "./Archive";
 import Profiles from "./Profiles";
 import PrivateImage from "./PrivateImage";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { api, API } from "@/lib/api";
+import { api, API, upload as send } from "@/lib/api";
+import { ensureRuntime } from "@/lib/runtime";
 import { samples } from "@/lib/video";
 import type { Media, Model, Job } from "@/lib/types";
 import Shell from "./Shell";
@@ -68,7 +69,9 @@ function Controls({ area }: Props) {
     [url, preview] = useState(""),
     [error, fail] = useState(""),
     [busy, status] = useState(""),
-    [revision, refresh] = useState(0);
+    [revision, refresh] = useState(0),
+    [starting, progress] = useState("");
+  const refreshed = useRef(false), stop = useRef<AbortController>(undefined);
   const router = useRouter();
   const choices = models.filter(m => video ? m.task === "detection" : experiment ? (!comparison || models.some(n => n.id !== m.id && n.task === m.task)) : m.task === task);
   const model = choices.find(m => m.id === key) || choices.find(m => m.available) || choices[0];
@@ -86,6 +89,21 @@ function Controls({ area }: Props) {
   }
   const selected = media.find(m => m.id === mid) || media[0];
   useEffect(() => { api<Model[]>("/models").then(setModels).catch(e => fail(e.message)); }, []);
+  useEffect(() => {
+    // A runtime that scales to zero may not have published its packages yet (a new deployment or
+    // image): start it once and reload availability. Missing weights never start it.
+    if (refreshed.current || !models.some(m => !m.available && m.weights_cached !== false))
+      return;
+    refreshed.current = true;
+    const ctrl = new AbortController();
+    stop.current = ctrl;
+    ensureRuntime("frame", ctrl.signal, progress)
+      .then(() => api<Model[]>("/models", { signal: ctrl.signal }))
+      .then(setModels)
+      .catch(e => { if (!ctrl.signal.aborted) fail(e.message); })
+      .finally(() => progress(""));
+  }, [models]);
+  useEffect(() => () => stop.current?.abort(), []);
   useEffect(() => {
     let stale = false; api<Media[]>("/media/images?video=" + video + "&offset=" + offset).then(x => {
       if (!stale)
@@ -119,7 +137,7 @@ function Controls({ area }: Props) {
       if (!video)
         body.append("file", file);
       status("Uploading…");
-      const m = await api<Media>(video ? "/media/videos" : "/media/images", { method: "POST", body });
+      const m = await send<Media>(video ? "/media/videos" : "/media/images", { body });
       remember(m);
       select(m.id);
       setFile(undefined);
@@ -244,7 +262,9 @@ function Controls({ area }: Props) {
           {choices.map(m => <option key={m.id} value={m.id}>{m.id}{m.available ? "" : " · unavailable"}</option>)}
         </select>
         </label>
-        {model && !model.available && <p role="alert">Check the inference worker, runtime and model cache in Model Lab.</p>}
+        {model && !model.available && (starting
+          ? <p role="status">{starting}</p>
+          : <p role="alert">Check the inference worker, runtime and model cache in Model Lab.</p>)}
         {experiment && alternatives.length > 0 && <label>Compare with<select className="input" value={compare || ""} onChange={e => other(e.target.value)}>
           {bench && <option value="">Single run</option>}
           {alternatives.map(m => <option key={m.id}>{m.id}</option>)}

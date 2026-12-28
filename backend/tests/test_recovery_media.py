@@ -170,7 +170,7 @@ async def test_catalogue_checks_scope_worker_versions_and_integrity(
     offline = await cards()
     assert set(offline) == set(catalogue.TASKS)
     assert not any(row["available"] for row in offline.values())
-    runtime = dict(pillow="12", numpy="2", torch="2.9.0+cpu", torchvision="0.24.0")
+    runtime = dict(pillow="12", numpy="2", torch="2.9.1+cpu", torchvision="0.24.1")
     await settings.redis.set(lease, json.dumps(runtime), ex=10)
     live_cards = await cards()
     assert live_cards["local-contrast"]["available"]

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "routes": [
+    {
+      "src": "/api/v1/(.*)",
+      "dest": "${VISIONIQ_API_ORIGIN}/api/v1/$1",
+      "env": ["VISIONIQ_API_ORIGIN"],
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "set",
+          "target": { "key": "x-visioniq-edge" },
+          "args": "$VISIONIQ_EDGE_SECRET",
+          "env": ["VISIONIQ_EDGE_SECRET"]
+        }
+      ]
+    }
+  ]
+}

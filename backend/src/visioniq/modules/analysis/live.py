@@ -1,4 +1,3 @@
-import asyncio
 import io
 import json
 import time
@@ -11,27 +10,46 @@ from kombu.exceptions import OperationalError
 from redis.exceptions import RedisError
 from starlette.concurrency import run_in_threadpool
 
-from visioniq.api.deps import DbSessionDep, ResourcesDep
+from visioniq.api.deps import DbSessionDep, ResourcesDep, SettingsDep
+from visioniq.core.limits import (
+    InferencePausedError,
+    LiveTransportError,
+    check_runtime_allowance,
+)
 from visioniq.core.security.cookies import no_store
-from visioniq.ml.catalogue import CLS, DET, FILES, TASKS, available
+from visioniq.ml.catalogue import (
+    CLS,
+    DET,
+    FILES,
+    TASKS,
+    TORCH_VERSION,
+    TORCHVISION_VERSION,
+    available,
+)
 from visioniq.ml.generated_items import LABELS, installed
 from visioniq.modules.identity.dependencies import CurrentUserDep, CurrentWorkspaceDep
 from visioniq.modules.media.library import jpeg
 from visioniq.modules.performance.models import PerformanceMeasurement
 
 router = APIRouter(tags=["model catalogue and live"])
+READY_PREFIX = "ready:"  # visioniq.worker.live pushes here once result:<token> is stored
 Json = dict[str, Any]
 
 
 @router.get("/models")
-async def models(resources: ResourcesDep, user: CurrentUserDep) -> list[Json]:
+async def models(
+    resources: ResourcesDep, user: CurrentUserDep, settings: SettingsDep
+) -> list[Json]:
     raw = await resources.redis.get("visioniq:inference-runtime")
+    if raw is None and settings.ml_on_demand:
+        # Scaled to zero: the runtime's last published packages (visioniq.worker.live).
+        raw = await resources.redis.get("visioniq:inference-runtime:snapshot")
     runtime = json.loads(raw) if raw else {}
     compatible = bool(runtime.get("pillow") and runtime.get("numpy"))
     torch_ok = (
         compatible
-        and runtime.get("torch", "").split("+")[0] == "2.9.0"
-        and runtime.get("torchvision", "").split("+")[0] == "0.24.0"
+        and runtime.get("torch", "").split("+")[0] == TORCH_VERSION
+        and runtime.get("torchvision", "").split("+")[0] == TORCHVISION_VERSION
     )
     return [
         dict(
@@ -64,12 +82,18 @@ async def capture(
     file: UploadFile,
     scope: CurrentWorkspaceDep,
     db: DbSessionDep,
+    settings: SettingsDep,
     threshold: float = Query(ge=0, le=1),
     mode: Literal["detect", "match", "trained"] = "detect",
 ) -> Json:
     start = time.monotonic()
     client = resources.redis
     no_store(response)
+    if not settings.live_http_enabled:
+        raise LiveTransportError
+    if settings.inference_paused:
+        raise InferencePausedError
+    await check_runtime_allowance(client, settings)
     model_key = CLS if mode == "match" else DET
     if not available(model_key):
         raise HTTPException(409, "Live model checkpoint unavailable")
@@ -121,7 +145,10 @@ return 1
             )
         except (OperationalError, RedisError, OSError) as exc:
             raise HTTPException(503, "Camera queue unavailable") from exc
-        while time.monotonic() - start < 38:
+        # The worker stores the result, then pushes a ready signal: wait on the signal with a
+        # blocking pop (one command) instead of polling the result key every few milliseconds.
+        slice_s = max(0.1, min(1.0, settings.health_check_timeout_s / 2))
+        while (remaining := 38 - (time.monotonic() - start)) > 0:
             raw = await client.getdel("result:" + token)
             if raw:
                 result: Json = json.loads(raw)
@@ -150,9 +177,12 @@ return 1
                 await db.commit()
                 result["server_ms"] = (time.monotonic() - start) * 1000
                 return result
-            await asyncio.sleep(0.012)
+            await cast(
+                Awaitable[Any],
+                client.blpop([READY_PREFIX + token], timeout=min(slice_s, remaining)),
+            )
         raise HTTPException(503, "Live worker timed out")
     finally:
-        await client.delete("frame:" + token)
+        await client.delete("frame:" + token, READY_PREFIX + token)
         if await lock.owned():
             await lock.release()

@@ -17,14 +17,38 @@ import socket
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from redis.asyncio import Redis
 
+if TYPE_CHECKING:
+    from visioniq.core.config import Settings
+
 KEY_PREFIX: Final = "visioniq:model-workers:"
+# On-demand mode only: the last capabilities a runtime of each role published, kept without
+# expiry so that availability survives the runtime being scaled to zero.
+SNAPSHOT_PREFIX: Final = "visioniq:model-capabilities:"
 REPORT_VERSION: Final = 1
+DEFAULT_MAX_AGE_S: Final = 30
 _MAX_REPORTS: Final = 64
+
+
+def report_ttl_s(interval_s: float) -> int:
+    """A report lives for three intervals (at least the historical 30 s)."""
+    return max(DEFAULT_MAX_AGE_S, int(3 * interval_s + 0.999))
+
+
+class ReportOptions(TypedDict):
+    max_age_s: float
+    on_demand: bool
+
+
+def report_options(settings: "Settings") -> ReportOptions:
+    return {
+        "max_age_s": report_ttl_s(settings.worker_report_interval_s),
+        "on_demand": settings.ml_on_demand,
+    }
 
 
 class ModelReport(BaseModel):
@@ -64,8 +88,61 @@ def encode_report(report: WorkerReport) -> str:
     return report.model_dump_json()
 
 
-async def read_reports(redis: Redis, *, now: float | None = None) -> list[WorkerReport]:
-    """Every live worker's latest report (malformed reports are ignored)."""
+def snapshot_of(report: "WorkerReport") -> str:
+    """What a snapshot keeps: capabilities only (no load state, timings, sessions or identity),
+    so it changes, and is rewritten, only when weights or runtime compatibility change."""
+    models = {
+        key: ModelReport(weights=m.weights, error=m.error if not m.loaded else None)
+        for key, m in sorted(report.models.items())
+    }
+    stable = report.model_copy(
+        update={
+            "worker_id": "on-demand:" + report.role,
+            "started_at": 0.0,
+            "reported_at": 0.0,
+            "peak_rss_mb": None,
+            "sessions": 0,
+            "models": models,
+        }
+    )
+    return stable.model_dump_json()
+
+
+async def read_reports(
+    redis: Redis,
+    *,
+    now: float | None = None,
+    max_age_s: float = DEFAULT_MAX_AGE_S,
+    on_demand: bool = False,
+) -> list[WorkerReport]:
+    """Every live worker's latest report (malformed reports are ignored). With ``on_demand``, a
+    role that has no live worker is represented by its last capability snapshot, if any."""
+    reports = await _live_reports(redis, now=now, max_age_s=max_age_s)
+    if on_demand:
+        reports += await _snapshots(redis, {r.role for r in reports}, now=now)
+    return reports
+
+
+async def _snapshots(redis: Redis, present: set[str], *, now: float | None) -> list[WorkerReport]:
+    roles = [role for role in ("jobs", "live", "frame") if role not in present]
+    if not roles:
+        return []
+    values = await redis.mget([SNAPSHOT_PREFIX + role for role in roles])
+    current = now if now is not None else time.time()
+    found = []
+    for value in values:
+        if value is None:
+            continue
+        try:
+            report = WorkerReport.model_validate(json.loads(value))
+        except (ValidationError, ValueError, TypeError):
+            continue
+        if report.version == REPORT_VERSION:
+            found.append(report.model_copy(update={"reported_at": current}))
+    return found
+
+
+async def _live_reports(redis: Redis, *, now: float | None, max_age_s: float) -> list[WorkerReport]:
     keys: list[Any] = []
     async for key in redis.scan_iter(match=KEY_PREFIX + "*", count=100):
         keys.append(key)
@@ -86,7 +163,7 @@ async def read_reports(redis: Redis, *, now: float | None = None) -> list[Worker
             reports.append(report)
     current = now if now is not None else time.time()
     return sorted(
-        (r for r in reports if current - 30 <= r.reported_at <= current + 5),
+        (r for r in reports if current - max_age_s <= r.reported_at <= current + 5),
         key=lambda r: r.worker_id,
     )
 

@@ -21,6 +21,7 @@ from visioniq.modules.analysis.queue import TASK_NAME
 from visioniq.modules.analysis.runner import JobRunner
 from visioniq.storage.local import LocalStorage
 from visioniq.worker.app import celery_app
+from visioniq.worker.wake import touch_activity
 
 logger = get_logger(__name__)
 
@@ -46,4 +47,8 @@ def run_analysis(job_id: str) -> str:
     except (TypeError, ValueError, AttributeError):
         logger.warning("job_message_invalid")  # never logs the payload
         return "invalid_message"
-    return get_runner().run(parsed)
+    touch_activity()
+    try:
+        return get_runner().run(parsed)
+    finally:
+        touch_activity()

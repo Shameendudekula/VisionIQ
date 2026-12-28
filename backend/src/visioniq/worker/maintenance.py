@@ -16,6 +16,10 @@ atomically) records every reaper pass. ``--check`` (a separate process, used by 
 reads it and exits 0 (healthy), 1 (unhealthy: missing, stale, stopped) or 2 (degraded: the last
 passes failed). SIGTERM or SIGINT stops the process after the current pass.
 
+``--once`` runs one reaper pass and one clean-up pass, then exits (1 if either failed): for a
+scheduler that starts the process (the cloud deployment's periodic job) instead of a resident
+process.
+
 It uses the worker's settings and no ML package.
 """
 
@@ -115,16 +119,23 @@ class Maintenance:
                 next_cleanup = now + self._cleanup_interval_s
             stop.wait(max(0.0, min(next_reap, next_cleanup) - self._clock()))
 
-    def _pass(self, name: str, work: Callable[[], object], *, record: bool) -> None:
+    def once(self) -> bool:
+        """One reaper pass and one clean-up pass; True when both succeeded."""
+        reaped = self._pass("reap", self._reap_once, record=True)
+        cleaned = self._pass("media_cleanup", self._cleanup_once, record=False)
+        return reaped and cleaned
+
+    def _pass(self, name: str, work: Callable[[], object], *, record: bool) -> bool:
         try:
             work()
         except (DBAPIError, StorageError, OSError) as exc:
             logger.error("maintenance_pass_failed", task=name, error_type=type(exc).__name__)
             if record:
                 self._heartbeat.failure(type(exc).__name__)
-            return
+            return False
         if record:
             self._heartbeat.success()
+        return True
 
 
 def check(settings: Settings, *, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> int:
@@ -151,6 +162,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="health check (exit 0 healthy, 1 unhealthy, 2 degraded)",
     )
+    parser.add_argument(
+        "--once", action="store_true", help="one reaper and one clean-up pass, then exit"
+    )
     args = parser.parse_args(argv)
     try:
         settings = get_worker_settings()
@@ -170,6 +184,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         cleanup_once=lambda: cleanup_with_lock(engine, lambda: _media_cleanup(settings, storage)),
         heartbeat=heartbeat,
     )
+    if args.once:
+        try:
+            ok = maintenance.once()
+        finally:
+            engine.dispose()
+        heartbeat.stopped()
+        logger.info("maintenance_once_finished", ok=ok)
+        return 0 if ok else 1
     stop = threading.Event()
 
     def request_stop(signum: int, _frame: FrameType | None) -> None:

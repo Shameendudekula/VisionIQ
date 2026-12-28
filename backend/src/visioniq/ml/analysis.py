@@ -40,7 +40,15 @@ def load(key: str, *, live: bool = False) -> tuple[Any, Any, list[str]]:
     else:
         weights = ResNet50_Weights.DEFAULT
         net = resnet50(weights=None)
-    net.load_state_dict(torch.load(checkpoint(key), map_location="cpu", weights_only=True))
+    path = checkpoint(key)
+    if os.environ.get("VISIONIQ_MODEL_MMAP", "1") == "1":
+        # Map the verified checkpoint read-only and let the parameters use those pages
+        # (copy-on-write, never written during inference): every ML process that loads the same
+        # file shares one copy in the page cache instead of holding a private copy each.
+        state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+        net.load_state_dict(state, assign=True)
+    else:
+        net.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
     return net.eval(), weights.transforms(), weights.meta["categories"]
 
 

@@ -14,6 +14,10 @@ so the worker never builds a backlog of stale frames.
   answered ``frame_invalid`` or ``frame_too_large`` and never reaches the model.
 - **Models:** the detection models of the job registry (plus the development fake when its
   setting enables it), loaded lazily by a :class:`~visioniq.ml.manager.ModelManager`.
+- **Camera modes:** a session opened with a ``mode`` (``detect``, ``match``, ``trained``) runs
+  exactly what the per-frame HTTP endpoint's frame task runs (:class:`CameraModes`: the
+  corroborated Faster R-CNN, the ResNet-50 item descriptor, the generated-item classifier), on a
+  frame prepared exactly as that endpoint prepares it, so both transports give the same results.
 - **Status:** a report with role ``live`` (weights, loads, open sessions) every
   ``VISIONIQ_WORKER_STATUS_INTERVAL_S``; the API refuses a model no live worker reports available.
 - **Health:** a heartbeat file (``VISIONIQ_LIVE_HEARTBEAT_FILE``) records every loop pass;
@@ -29,6 +33,7 @@ import io
 import json
 import resource
 import signal
+import struct
 import sys
 import threading
 import time
@@ -58,10 +63,12 @@ from visioniq.modules.notifications.health import (
     read_heartbeat,
 )
 from visioniq.worker.model_status import StatusReporter
+from visioniq.worker.wake import touch_activity
 
 logger = get_logger(__name__)
 
 POLL_TIMEOUT_S: Final = 1
+PAYLOAD: Final = "_payload"  # a reply's binary payload, removed before the header is encoded
 STALE_HEARTBEAT_S: Final = 30.0
 _LOW_SCORE: Final = 0.1  # ByteTrack's second association (same as video analysis)
 
@@ -96,12 +103,99 @@ def decode_frame(data: bytes, *, max_bytes: int, max_pixels: int) -> Image.Image
         raise FrameError(protocol.FRAME_INVALID) from None
 
 
+def mode_frame(data: bytes, *, max_bytes: int) -> Image.Image:
+    """The frame a camera mode runs on: the HTTP endpoint's checks (JPEG only, at most 640 x 480
+    pixels and 1280 on a side) and its re-encoding (JPEG quality 88, metadata dropped), so the
+    model sees the same pixels whichever transport carried the frame."""
+    if len(data) > max_bytes:
+        raise FrameError(protocol.FRAME_TOO_LARGE)
+    if not data.startswith(b"\xff\xd8\xff"):
+        raise FrameError(protocol.FRAME_INVALID)
+    try:
+        with Image.open(io.BytesIO(data), formats=["JPEG"]) as opened:
+            if (
+                opened.width * opened.height > protocol.MODE_FRAME_PIXELS
+                or max(opened.size) > protocol.MODE_FRAME_SIDE
+            ):
+                raise FrameError(protocol.FRAME_TOO_LARGE)
+            pixels = opened.convert("RGB")
+            pixels.info.clear()
+        buffer = io.BytesIO()
+        pixels.save(buffer, "JPEG", quality=protocol.MODE_JPEG_QUALITY)
+        buffer.seek(0)
+        return Image.open(buffer, formats=["JPEG"]).convert("RGB")
+    except FrameError:
+        raise
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        raise FrameError(protocol.FRAME_INVALID) from None
+
+
+@dataclass(frozen=True, slots=True)
+class CameraModes:
+    """The functions behind the camera modes (the HTTP frame task's, by default); tests inject
+    stand-ins. ``detect`` and ``trained`` take a threshold; ``preload`` loads a mode's models and
+    ``ready`` says whether its checkpoint (and, for ``trained``, its training data) is present."""
+
+    detect: Callable[[Image.Image, float], tuple[dict[str, Any], dict[str, float]]]
+    match: Callable[[Image.Image], dict[str, Any]]
+    trained: Callable[[Image.Image, float], dict[str, Any]]
+    ready: Callable[[str], str | None]
+    preload: Callable[[str], None]
+
+
+def catalogue_modes() -> CameraModes:
+    """The real camera modes (ML environment only; imported on first use)."""
+
+    def detect(image: Image.Image, threshold: float) -> tuple[dict[str, Any], dict[str, float]]:
+        from visioniq.ml.live_checks import detect_frame
+
+        return detect_frame(image, threshold)
+
+    def match(image: Image.Image) -> dict[str, Any]:
+        from visioniq.ml.item_features import describe_crop
+
+        return describe_crop(image)
+
+    def trained(image: Image.Image, threshold: float) -> dict[str, Any]:
+        from visioniq.ml.generated_items import detect_trained
+
+        return detect_trained(image, threshold)
+
+    def ready(mode: str) -> str | None:
+        from visioniq.ml.catalogue import CLS, DET, available
+        from visioniq.ml.generated_items import installed
+
+        if not available(CLS if mode == "match" else DET):
+            return protocol.CHECKPOINT_UNAVAILABLE
+        if mode == "trained" and not installed():
+            return protocol.TRAINED_UNAVAILABLE
+        return None
+
+    def preload(mode: str) -> None:
+        from visioniq.ml.analysis import load
+        from visioniq.ml.catalogue import CLS, DET
+
+        if mode == "match":
+            load(CLS)
+            return
+        load(DET, live=True)
+        if mode == "detect":
+            load(CLS)  # the corroboration of easily confused labels
+        else:
+            from visioniq.ml.generated_items import live_fit
+
+            live_fit()
+
+    return CameraModes(detect, match, trained, ready, preload)
+
+
 @dataclass(slots=True)
 class LiveSession:
     model_key: str
     confidence: float
     tracker: Any  # visioniq.ml.motion.ByteTracker when tracking, else None
     last_used: float
+    mode: str | None = None  # a camera mode (protocol.MODES), or None for the registry detector
 
 
 def _tracker(confidence: float, fps: float) -> Any:
@@ -125,7 +219,9 @@ class LiveEngine:
         max_frame_bytes: int,
         max_frame_pixels: int,
         clock: Callable[[], float] = time.monotonic,
+        modes: CameraModes | None = None,
     ) -> None:
+        self._modes = modes if modes is not None else catalogue_modes()
         self._models = models
         self._device = device
         self._max_bytes = max_frame_bytes
@@ -175,6 +271,8 @@ class LiveEngine:
         return model, load_ms
 
     def open(self, header: dict[str, Any]) -> dict[str, Any]:
+        if header.get("mode") is not None:
+            return self._open_mode(header)
         session_id = str(header.get("session", ""))
         key = str(header.get("model", ""))
         confidence = _clamp(header.get("confidence"), 0.05, 0.95, 0.5)
@@ -196,6 +294,89 @@ class LiveEngine:
             "tracking": tracker is not None,
         }
 
+    def _open_mode(self, header: dict[str, Any]) -> dict[str, Any]:
+        mode = header.get("mode")
+        if mode not in protocol.MODES or header.get("track"):
+            return {"op": protocol.ERROR, "code": protocol.MODEL_TASK_MISMATCH}
+        problem = self._modes.ready(mode)
+        if problem is not None:
+            return {"op": protocol.ERROR, "code": problem}
+        before = time.perf_counter()
+        try:
+            self._modes.preload(mode)
+        except Exception as exc:
+            logger.warning("live_model_load_failed", mode=mode, error_type=type(exc).__name__)
+            return {"op": protocol.ERROR, "code": protocol.LOAD_FAILED}
+        load_ms = (time.perf_counter() - before) * 1000
+        confidence = _clamp(header.get("confidence"), 0.0, 1.0, 0.5)
+        with self._lock:
+            self._sessions[str(header.get("session", ""))] = LiveSession(
+                str(header.get("model", "")), confidence, None, self._clock(), mode
+            )
+        return {
+            "op": protocol.OPENED,
+            "device": self._device,
+            "load_ms": load_ms,
+            "classes": None,
+            "tracking": False,
+            "mode": mode,
+        }
+
+    def _frame_mode(self, session: LiveSession, seq: Any, payload: bytes) -> dict[str, Any]:
+        """One frame of a camera mode: what the HTTP frame task does, timed the same way."""
+        cpu_started = time.process_time()
+        started = time.perf_counter()
+        try:
+            image = mode_frame(payload, max_bytes=self._max_bytes)
+        except FrameError as exc:
+            return {"op": protocol.ERROR, "seq": seq, "code": exc.code}
+        decode_ms = (time.perf_counter() - started) * 1000
+        try:
+            if session.mode == "match":
+                result = self._modes.match(image)
+            elif session.mode == "trained":
+                result = self._modes.trained(image, session.confidence)
+            else:
+                result, times = self._modes.detect(image, session.confidence)
+                result = {**result, **times}
+        except Exception as exc:
+            logger.warning("live_inference_failed", error_type=type(exc).__name__)
+            return {"op": protocol.ERROR, "seq": seq, "code": protocol.INFERENCE_FAILED}
+        body: dict[str, Any] = {
+            "detections": [
+                {**row, "track_id": None}
+                for row in result.get("detections") or []
+                if isinstance(row, dict)
+            ]
+        }
+        for key in ("embedding", "prediction", "unconfirmed"):
+            if key in result:
+                body[key] = result[key]
+        try:
+            encoded = protocol.encode_body(body)
+        except (TypeError, ValueError, struct.error):
+            logger.warning("live_result_unencodable", mode=session.mode)
+            return {"op": protocol.ERROR, "seq": seq, "code": protocol.INFERENCE_FAILED}
+        return {
+            "op": protocol.RESULT,
+            "seq": seq,
+            "width": image.width,
+            "height": image.height,
+            "detections": None,  # in the payload
+            "decode_ms": decode_ms,
+            "preprocess_ms": _milliseconds(result.get("pre_ms")),
+            "inference_ms": _milliseconds(result.get("inference_ms")),
+            "postprocess_ms": _milliseconds(result.get("post_ms")),
+            "worker_ms": (time.perf_counter() - started) * 1000,
+            "cpu_ms": (time.process_time() - cpu_started) * 1000,
+            "load_ms": None,
+            "device": self._device,
+            "rss_mb": _rss_mb(),
+            "accelerator_mb": None,
+            "body_bytes": len(encoded),
+            PAYLOAD: encoded,
+        }
+
     def close(self, session_id: str) -> None:
         with self._lock:
             self._sessions.pop(session_id, None)
@@ -215,6 +396,10 @@ class LiveEngine:
         if session is None:
             return {"op": protocol.ERROR, "seq": seq, "code": protocol.SESSION_UNKNOWN}
         session.last_used = self._clock()
+        if session.mode is not None:
+            if "confidence" in header:
+                session.confidence = _clamp(header["confidence"], 0.0, 1.0, session.confidence)
+            return self._frame_mode(session, seq, payload)
         if "confidence" in header:
             session.confidence = _clamp(header["confidence"], 0.05, 0.95, session.confidence)
             if session.tracker is not None:
@@ -256,10 +441,19 @@ class LiveEngine:
             "cpu_ms": (time.process_time() - cpu_started) * 1000,
             "load_ms": load_ms,
             "device": self._device,
-            "rss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-            / (1048576 if sys.platform == "darwin" else 1024),
+            "rss_mb": _rss_mb(),
             "accelerator_mb": None,
         }
+
+
+def _rss_mb() -> float:
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (
+        1048576 if sys.platform == "darwin" else 1024
+    )
+
+
+def _milliseconds(value: Any) -> float:
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
 
 
 def _clamp(value: Any, low: float, high: float, default: float) -> float:
@@ -305,7 +499,11 @@ class LiveWorker:
         worker: str,
         heartbeat: HeartbeatWriter | None = None,
         wall_clock: Callable[[], float] = time.time,
+        poll_s: float = POLL_TIMEOUT_S,
+        on_request: Callable[[], None] = lambda: None,
     ) -> None:
+        self._poll_s = poll_s
+        self._on_request = on_request
         self._redis = redis
         self._engine = engine
         self._queue = protocol.queue_key(worker)
@@ -318,7 +516,7 @@ class LiveWorker:
         last_beat = 0.0
         while not stop.is_set():
             try:
-                self.poll_once()
+                self.poll_once(self._poll_s)
             except RedisError as exc:
                 logger.warning("live_redis_error", error_type=type(exc).__name__)
                 if self._heartbeat is not None:
@@ -350,10 +548,20 @@ class LiveWorker:
             return True
         reply = self._engine.handle(header, payload)
         self.handled += 1
+        self._on_request()
         if reply is not None and session:
+            payload = reply.pop(PAYLOAD, b"")
+            try:
+                message = protocol.encode(reply, payload)
+            except (protocol.ProtocolError, TypeError, ValueError):
+                # Never let one unencodable reply stop the worker: the session gets an error.
+                logger.warning("live_reply_unencodable", op=reply.get("op"))
+                message = protocol.encode(
+                    {"op": protocol.ERROR, "seq": reply.get("seq"), "code": "inference_failed"}
+                )
             key = protocol.reply_key(session)
             pipe = self._redis.pipeline(transaction=False)
-            pipe.lpush(key, protocol.encode(reply))
+            pipe.lpush(key, message)
             pipe.pexpire(key, protocol.REPLY_TTL_MS)
             pipe.execute()
         return True
@@ -410,12 +618,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         manager=models,
         specs=specs,
         models_dir=settings.model_cache,
-        interval_s=8,
+        interval_s=settings.worker_report_interval_s,
         sessions=lambda: engine.session_count,
+        snapshot=settings.ml_on_demand,
     )
     heartbeat = HeartbeatWriter(settings.live_heartbeat_file)
     heartbeat.start()
-    worker = LiveWorker(redis, engine, worker=identity, heartbeat=heartbeat)
+    worker = LiveWorker(
+        redis,
+        engine,
+        worker=identity,
+        heartbeat=heartbeat,
+        poll_s=settings.channel_poll_s,
+        on_request=lambda: touch_activity(settings.ml_activity_file),
+    )
     stop = threading.Event()
 
     def request_stop(signum: int, _frame: FrameType | None) -> None:

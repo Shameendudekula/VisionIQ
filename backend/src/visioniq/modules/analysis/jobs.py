@@ -11,6 +11,11 @@ from sqlalchemy.orm import undefer
 from visioniq.api.deps import DbSessionDep as DB
 from visioniq.api.deps import ResourcesDep, SettingsDep
 from visioniq.core.errors import AppError
+from visioniq.core.limits import (
+    InferencePausedError,
+    check_job_capacity,
+    check_runtime_allowance,
+)
 from visioniq.ml.catalogue import DET, TASKS, available
 from visioniq.modules.analysis.dependencies import AnalysisServiceDep
 from visioniq.modules.analysis.models import AnalysisJob as Job
@@ -18,7 +23,7 @@ from visioniq.modules.analysis.states import UNFINISHED
 from visioniq.modules.identity.dependencies import CurrentWorkspaceDep as Scope
 from visioniq.modules.identity.models import Workspace
 from visioniq.modules.media.models import MediaAsset as Media
-from visioniq.modules.model_catalog.status import availability, read_reports
+from visioniq.modules.model_catalog.status import availability, read_reports, report_options
 
 
 class ModelOfflineError(AppError):
@@ -207,9 +212,12 @@ async def enqueue(
             or TASKS.get(data.compare) != TASKS[key]
         ):
             raise HTTPException(400, "Select distinct compatible models")
+    if settings.inference_paused:  # before the model checks: say why, not "offline"
+        raise InferencePausedError
+    await check_runtime_allowance(resources.redis, settings)
     if TASKS[key] in {"detection", "classification"}:
         try:
-            reports = await read_reports(resources.redis)
+            reports = await read_reports(resources.redis, **report_options(settings))
         except RedisError:
             raise ModelOfflineError from None
         if not availability(key, reports).available or (
@@ -238,6 +246,7 @@ async def enqueue(
     )
     if active >= settings.max_active_jobs_per_workspace:
         raise HTTPException(429, "Wait or cancel an active job")
+    await check_job_capacity(db, settings)
     job = Job(
         workspace_id=wid,
         retry_of_id=retry_of_id,

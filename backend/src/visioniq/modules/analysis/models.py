@@ -25,6 +25,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    DDL,
     REAL,
     BigInteger,
     CheckConstraint,
@@ -34,11 +35,13 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    event,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from visioniq.db import notify as notify_sql
 from visioniq.db.base import Base
 from visioniq.db.columns import CreatedAt, UUIDPrimaryKey
 from visioniq.modules.analysis.states import FINISHED, JobError, JobStatus, Task
@@ -191,3 +194,8 @@ class PerformanceMeasurement(Base):
     )
     iteration: Mapped[int] = mapped_column(primary_key=True)
     samples: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+# The relay's NOTIFY trigger (migration f3a1c9d2b7e4), also for schemas built from these models.
+event.listen(AnalysisJob.__table__, "after_create", DDL(notify_sql.JOB_FUNCTION_SQL))  # type: ignore[no-untyped-call]
+event.listen(AnalysisJob.__table__, "after_create", DDL(notify_sql.JOB_TRIGGER_SQL))  # type: ignore[no-untyped-call]

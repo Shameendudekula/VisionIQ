@@ -260,3 +260,70 @@ def test_the_process_reaps_cleans_up_and_stops_cleanly(world: World, tmp_path: P
         check=False,
     )
     assert after.returncode == 1  # stopped: unhealthy
+
+
+def test_once_runs_each_pass_one_time_and_reports_failure(tmp_path: Path) -> None:
+    """Cloud scheduled job (``--once``): one reaper pass and one clean-up pass, no loop."""
+    heartbeat = HeartbeatWriter(tmp_path / "heartbeat.json")
+    heartbeat.start()
+    calls: list[str] = []
+    assert Maintenance(
+        reap_once=lambda: calls.append("reap"),
+        cleanup_once=lambda: calls.append("cleanup"),
+        heartbeat=heartbeat,
+    ).once()
+    assert calls == ["reap", "cleanup"]
+
+    def broken() -> None:
+        raise OSError(5, "io")
+
+    assert not Maintenance(
+        reap_once=broken, cleanup_once=lambda: calls.append("cleanup"), heartbeat=heartbeat
+    ).once()
+    assert calls[-1] == "cleanup"  # a failed reaper pass never skips the clean-up
+    current = heartbeat.current
+    assert current is not None and current.consecutive_failures == 1
+
+
+def test_the_process_once_reaps_cleans_up_and_exits(world: World, tmp_path: Path) -> None:
+    stale = world.insert_job()
+    world.sql(
+        "UPDATE analysis_jobs SET status = 'running', claim_token = gen_random_uuid(), "
+        "started_at = now() - interval '5 minutes', heartbeat_at = now() - interval '5 minutes', "
+        "deadline_at = now() + interval '5 minutes' WHERE id = :j",
+        j=stale,
+    )
+    orphan = media_original_key(world.workspace_id, uuid.uuid4(), "png")
+    world.storage.write(orphan, [b"orphan"], max_bytes=10)
+    orphan_path = world.root.joinpath(*orphan.parts)
+    two_hours_ago = time.time() - 2 * 3600
+    os.utime(orphan_path, (two_hours_ago, two_hours_ago))
+    workdir = tmp_path / "workdir"  # no .env here
+    workdir.mkdir()
+    environment = {
+        "PGOPTIONS": os.environ.get("PGOPTIONS", ""),
+        "PATH": os.environ["PATH"],
+        "VISIONIQ_DATABASE_URL": TEST_DATABASE_URL,
+        "VISIONIQ_REDIS_URL": TEST_REDIS_URL,
+        "VISIONIQ_MEDIA_ROOT": str(world.root),
+        "VISIONIQ_MEDIA_MIN_FREE_BYTES": str(64 * 1024 * 1024),
+        "VISIONIQ_MAINTENANCE_HEARTBEAT_FILE": str(tmp_path / "heartbeat.json"),
+        "VISIONIQ_LOG_FORMAT": "json",
+    }
+    from sqlalchemy.engine import make_url
+
+    assert (make_url(environment["VISIONIQ_DATABASE_URL"]).database or "").endswith("_test")
+    done = subprocess.run(
+        [sys.executable, "-m", "visioniq.worker.maintenance", "--once"],
+        cwd=workdir,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    job = world.job(stale)
+    assert job is not None
+    assert (job.status, job.error_code) == ("failed", "worker_lost")
+    assert not orphan_path.exists()

@@ -21,9 +21,20 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, SmallInteger, String, func, text
+from sqlalchemy import (
+    DDL,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    SmallInteger,
+    String,
+    event,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
+from visioniq.db import notify as notify_sql
 from visioniq.db.base import Base
 from visioniq.db.columns import CreatedAt, UUIDPrimaryKey
 
@@ -127,3 +138,8 @@ class EmailOutbox(Base):
     created_at: Mapped[CreatedAt]
     sent_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
+
+
+# The notifier's NOTIFY trigger (migration f3a1c9d2b7e4), also for schemas built from these models.
+event.listen(EmailOutbox.__table__, "after_create", DDL(notify_sql.OUTBOX_FUNCTION_SQL))  # type: ignore[no-untyped-call]
+event.listen(EmailOutbox.__table__, "after_create", DDL(notify_sql.OUTBOX_TRIGGER_SQL))  # type: ignore[no-untyped-call]

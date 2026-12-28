@@ -23,7 +23,8 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from types import FrameType
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -35,6 +36,7 @@ from visioniq.core.config import (
     get_notifier_settings,
 )
 from visioniq.core.logging import configure_logging, get_logger
+from visioniq.db.notify import OUTBOX_CHANNEL, Listener, listen_engine
 from visioniq.db.session import create_sync_engine, create_sync_session_factory
 from visioniq.modules.notifications import repository
 from visioniq.modules.notifications.deadline import DEFAULT_TIMING, DispatchTiming
@@ -83,9 +85,12 @@ def run(
     *,
     heartbeat: HeartbeatWriter | None = None,
     monitor: BacklogMonitor | None = None,
+    idle_wait: Callable[[float], object] | None = None,
 ) -> None:
     """The send loop. After every pass the heartbeat records success or the database error's
-    type; the monitor checks the backlog at its own interval."""
+    type; the monitor checks the backlog at its own interval. ``idle_wait`` (default: sleep
+    until stopped) waits between empty passes; a NOTIFY listener returns early for new email."""
+    wait_idle = idle_wait if idle_wait is not None else stop.wait
     timing = dispatcher.timing
     next_housekeeping = time.monotonic()
     while not stop.is_set():
@@ -106,7 +111,17 @@ def run(
         if heartbeat is not None:
             heartbeat.success()
         if not claimed:  # after a claim, look for the next due event straight away
-            stop.wait(timing.poll_interval_s)
+            wait_idle(timing.poll_interval_s)
+
+
+def drain(dispatcher: Dispatcher, *, limit: int = 500) -> int:
+    """Scheduled run (scale-to-zero): housekeeping, then every due email (bounded). Exits after;
+    a failed send is retried by the next run (or the long-running notifier) after its backoff."""
+    dispatcher.housekeeping()
+    sent = 0
+    while sent < limit and dispatcher.dispatch_once():
+        sent += 1
+    return sent
 
 
 def without_master_secret(settings: NotifierSettings) -> NotifierSettings:
@@ -149,6 +164,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="health check: heartbeat and outbox backlog (exit 0 healthy, 1 unhealthy, 2 degraded)",
     )
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="send every due email, then exit (scheduled runs when the notifier scales to zero)",
+    )
     args = parser.parse_args(argv)
     try:
         settings = get_notifier_settings()
@@ -160,7 +180,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.check:
         return check(settings)
 
-    dispatcher = build_dispatcher(settings)
+    timing = replace(DEFAULT_TIMING, poll_interval_s=settings.notifier_poll_s)
+    dispatcher = build_dispatcher(settings, timing=timing)
+    if args.once:
+        sent = drain(dispatcher)
+        logger.info("notifier_drained", sent=sent)
+        return 0
     heartbeat = HeartbeatWriter(settings.notifier_heartbeat_file)
     previous = heartbeat.start()
     if previous is not None and previous.state in (NotifierState.STARTING, NotifierState.RUNNING):
@@ -172,6 +197,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     monitor = BacklogMonitor(dispatcher.backlog, Thresholds.from_settings(settings))
     stop = threading.Event()
+
+    # Constructed before "notifier_started"; it connects lazily on its first wait.
+    listener = Listener(
+        listen_engine(settings, application_name=APPLICATION_NAME + "-listen"),
+        OUTBOX_CHANNEL,
+        stopped=stop.is_set,
+    )
 
     def request_stop(signum: int, _frame: FrameType | None) -> None:
         logger.info("notifier_stopping", signal=signal.Signals(signum).name)
@@ -185,11 +217,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         email_backend=settings.email_backend,
     )
     try:
-        run(dispatcher, stop, heartbeat=heartbeat, monitor=monitor)
+        run(dispatcher, stop, heartbeat=heartbeat, monitor=monitor, idle_wait=listener.wait)
     except BaseException as exc:
         heartbeat.failed(type(exc).__name__)
         logger.exception("notifier_crashed", error_type=type(exc).__name__)
         raise
+    finally:
+        listener.close()
     heartbeat.stopped()
     logger.info("notifier_stopped")
     return 0
