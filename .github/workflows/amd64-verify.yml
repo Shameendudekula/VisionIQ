@@ -74,9 +74,15 @@ jobs:
       - name: ML tests (mapped loading, both live transports with the real models)
         working-directory: backend
         run: python -m pytest -q tests/test_ml_mmap.py tests/test_live_modes_real.py tests/test_ml_core.py tests/test_ml_runtime.py
+      # Everything except the `model` tests (RF-DETR, not part of the deployment: they need their
+      # own approved weights). test_evaluation_metrics asserts torch is never imported, which only
+      # holds in a process of its own once the ML tests have loaded torch, so it runs separately.
       - name: Backend test suite
         working-directory: backend
-        run: python -m pytest -q
+        run: |
+          set -euo pipefail
+          python -m pytest -q -m "not model" --ignore=tests/test_evaluation_metrics.py
+          python -m pytest -q tests/test_evaluation_metrics.py
       - name: Build the backend image (ML) and the web image for linux/amd64
         run: |
           set -euo pipefail
