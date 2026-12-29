@@ -87,12 +87,15 @@ class Dispatcher:
         public_app_url: str,
         email_from: str,
         timing: DispatchTiming = DEFAULT_TIMING,
+        cap: repository.DispatchCap | None = None,
     ) -> None:
         self._sessions = sessions
         self._sender = sender
         self._public_app_url = public_app_url
         self._email_from = email_from
         self._timing = timing
+        self._cap = cap
+        self._capped = False  # log the cap once per change, not on every poll
 
     @property
     def timing(self) -> DispatchTiming:
@@ -106,9 +109,23 @@ class Dispatcher:
     # ── Dispatch ──────────────────────────────────────────────
 
     def dispatch_once(self) -> int:
-        """Claim and process one due event. Returns 1 if one was claimed, else 0."""
+        """Claim and process one due event. Returns 1 if one was claimed, else 0 (nothing due, or
+        the deployment's send cap reached: due events then wait, and expire with their
+        registration if the window does not free up in time)."""
         with self._sessions.begin() as session:
-            claimed = repository.claim_one(session, lease_s=self._timing.lease_s)
+            claimed = repository.claim_one(session, lease_s=self._timing.lease_s, cap=self._cap)
+        if isinstance(claimed, repository.DispatchCapReached):
+            if not self._capped and self._cap is not None:
+                logger.warning(
+                    "outbox_dispatch_cap_reached",
+                    limit=self._cap.limit,
+                    window_s=self._cap.window_s,
+                )
+            self._capped = True
+            return 0
+        if self._capped:
+            logger.info("outbox_dispatch_cap_cleared")
+            self._capped = False
         if claimed is None:
             return 0
         logger.info("outbox_claimed", event_id=str(claimed.event_id), attempt=claimed.attempts)

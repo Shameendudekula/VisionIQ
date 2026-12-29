@@ -143,6 +143,12 @@ class EmailRequest(_Request):
     email: EmailAddress
 
 
+class RegisterRequest(EmailRequest):
+    """``POST /auth/register``. ``invite`` is needed only on invitation-only deployments."""
+
+    invite: str | None = Field(default=None, max_length=128)
+
+
 class VerifyEmailRequest(_Request):
     token: str
     password: NewPassword

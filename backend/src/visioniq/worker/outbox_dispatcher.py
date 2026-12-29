@@ -59,6 +59,11 @@ ERROR_BACKOFF_S = 5.0
 APPLICATION_NAME = "visioniq-notifier"
 
 
+def dispatch_cap(settings: NotifierSettings) -> repository.DispatchCap | None:
+    spec = settings.email_dispatch_limit
+    return None if spec is None else repository.DispatchCap(spec.limit, spec.window_s)
+
+
 def build_dispatcher(
     settings: NotifierSettings, *, timing: DispatchTiming = DEFAULT_TIMING
 ) -> Dispatcher:
@@ -76,6 +81,7 @@ def build_dispatcher(
         public_app_url=settings.public_app_url,
         email_from=settings.email_from,
         timing=timing,
+        cap=dispatch_cap(settings),
     )
 
 

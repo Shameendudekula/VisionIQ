@@ -13,6 +13,12 @@ hard-linked to its key (``linkat`` fails if the key exists, so nothing is ever o
 the temporary name is removed. The directory is flushed too, so the new entry survives a crash.
 A partial object is never visible under a key. Files are created ``0600``, directories ``0700``.
 
+**Filesystems without hard links** (Azure Files over SMB, where ``linkat`` fails with
+``ENOTSUP``): the key is claimed with an exclusive create (so an existing key still fails and
+nothing is overwritten), then the complete temporary file is renamed over the claim, so the object
+still appears whole. A crash between the two leaves an empty file under a key that no row points
+to yet; the orphan clean-up removes it (:mod:`visioniq.modules.media.cleanup`).
+
 Errors carry an ``errno`` code, never a path.
 """
 
@@ -48,6 +54,8 @@ _DIRECTORY_FLAGS: Final = _ROOT_FLAGS | os.O_NOFOLLOW
 _NEW_FILE_FLAGS: Final = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 # O_NONBLOCK: opening a FIFO planted under a key must not block; regular files ignore the flag.
 _READ_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+# linkat on a filesystem without hard links (Azure Files over SMB).
+_NO_HARD_LINKS: Final = frozenset({errno.ENOTSUP, errno.EOPNOTSUPP})
 
 
 def _reason(exc: OSError) -> str:
@@ -95,13 +103,18 @@ class LocalStorage:
             size = self._write_temporary(temp_fd, temporary, chunks, max_bytes)
             directory_fd = self._open_directory(parts[:-1], create=True)
             try:
-                os.link(
-                    temporary,
-                    parts[-1],
-                    src_dir_fd=temp_fd,
-                    dst_dir_fd=directory_fd,
-                    follow_symlinks=False,
-                )
+                try:
+                    os.link(
+                        temporary,
+                        parts[-1],
+                        src_dir_fd=temp_fd,
+                        dst_dir_fd=directory_fd,
+                        follow_symlinks=False,
+                    )
+                except OSError as exc:
+                    if exc.errno not in _NO_HARD_LINKS:
+                        raise
+                    self._claim_and_rename(temp_fd, temporary, directory_fd, parts[-1])
                 os.fsync(directory_fd)
             finally:
                 os.close(directory_fd)
@@ -274,6 +287,18 @@ class LocalStorage:
             os.close(fd)
             raise
         return fd
+
+    @staticmethod
+    def _claim_and_rename(temp_fd: int, temporary: str, directory_fd: int, name: str) -> None:
+        """Publish without a hard link: claim ``name`` exclusively (``FileExistsError`` if the key
+        exists), then rename the complete temporary file over the claim."""
+        os.close(os.open(name, _NEW_FILE_FLAGS, FILE_MODE, dir_fd=directory_fd))
+        try:
+            os.replace(temporary, name, src_dir_fd=temp_fd, dst_dir_fd=directory_fd)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(name, dir_fd=directory_fd)
+            raise
 
     @staticmethod
     def _write_temporary(

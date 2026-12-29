@@ -72,8 +72,48 @@ class Claim:
     attempts: int
 
 
-def claim_one(session: Session, *, lease_s: float) -> Claim | None:
-    """Claim the next due event (or reclaim one whose lease expired), or None."""
+# Deployment-wide send cap. Every claim may reach SMTP, so claims are what is counted: an
+# event's ``attempts`` all happen between its creation and its ``finished_at``, so the events
+# still active or finished within the window hold every attempt made in it (and possibly a few
+# made earlier: the count errs on the side of sending less). Counting and claiming happen under
+# one transaction-scoped advisory lock, so concurrent notifiers (the long-running one and a
+# scheduled ``--once`` run) cannot both take the last slot.
+DISPATCH_LOCK_KEY: Final = 0x56495131  # "VIQ1"; only the outbox claim uses it
+_DISPATCH_LOCK_SQL: Final = text("SELECT pg_advisory_xact_lock(:key)")
+RECENT_ATTEMPTS_SQL: Final = text(
+    "SELECT COALESCE(SUM(attempts), 0) FROM email_outbox WHERE finished_at IS NULL "
+    "OR finished_at > clock_timestamp() - make_interval(secs => :window_s)"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchCap:
+    """At most ``limit`` claims (possible SMTP attempts) per rolling ``window_s`` seconds."""
+
+    limit: int
+    window_s: int
+
+
+class DispatchCapReached:
+    """Returned by :func:`claim_one` when the cap allows no further attempt now."""
+
+
+CAP_REACHED: Final = DispatchCapReached()
+
+
+def recent_attempts(session: Session, *, window_s: int) -> int:
+    return int(session.scalar(RECENT_ATTEMPTS_SQL, {"window_s": window_s}) or 0)
+
+
+def claim_one(
+    session: Session, *, lease_s: float, cap: DispatchCap | None = None
+) -> Claim | DispatchCapReached | None:
+    """Claim the next due event (or reclaim one whose lease expired), or None. With ``cap``, the
+    claim is refused (:data:`CAP_REACHED`) once the window's attempts reach the limit."""
+    if cap is not None:
+        session.execute(_DISPATCH_LOCK_SQL, {"key": DISPATCH_LOCK_KEY})
+        if recent_attempts(session, window_s=cap.window_s) >= cap.limit:
+            return CAP_REACHED
     row = session.execute(CLAIM_SQL, {"lease_s": lease_s}).one_or_none()
     if row is None:
         return None

@@ -14,8 +14,8 @@
 
 targetScope = 'resourceGroup'
 
-@description('Azure region. Sweden Central was verified to offer every service used here.')
-param location string = 'swedencentral'
+@description('Azure region. The deployment runs in Austria East (resource group visioniq).')
+param location string = 'austriaeast'
 
 @description('Short lowercase prefix for resource names.')
 @maxLength(12)
@@ -62,6 +62,14 @@ param liveMaxSessionsTotal int = 3
 param liveMonthlyBudgetSeconds int = 7200
 param liveUserMonthlyBudgetSeconds int = 1800
 param apiRequestsPerMinute int = 300
+@description('Deployment-wide account emails (registration, resend, password reset) per rolling window, as limit/seconds: keeps the sending mailbox under its daily quota.')
+param mailDeploymentLimit string = '100/86400'
+@description('Deployment-wide registration requests per rolling window, as limit/seconds.')
+param registerDeploymentLimit string = '30/86400'
+@description('Registration only with an invitation (python -m visioniq.core.security.invites). Existing accounts are unaffected.')
+param registrationInviteOnly bool = true
+@description('SMTP attempts (retries included) across the whole deployment per rolling window, "<limit>/<seconds>". Counted by the notifier in the database; above the email limit so retries of accepted requests still go out, below the mailbox\'s daily sending quota.')
+param emailDispatchLimit string = '150/86400'
 @description('Seconds the ML runtime may run per month, idle tails included: the cap on its compute cost.')
 @minValue(600)
 param mlMonthlyRuntimeBudgetSeconds int = 36000
@@ -93,6 +101,10 @@ param edgeSecret string
 @secure()
 @description('Gmail app password of the dedicated account. Notifier only.')
 param smtpPassword string
+
+@secure()
+@description('Signs registration invitations: at least 32 random characters, distinct from the other secrets. Rotating it withdraws unused invitations.')
+param inviteSecret string
 
 var tags = { app: 'visioniq', costProfile: 'scale-to-zero' }
 var suffix = uniqueString(resourceGroup().id)
@@ -246,6 +258,7 @@ var notifierEnv = [
   { name: 'VISIONIQ_SMTP_SECURITY', value: 'ssl' }
   { name: 'VISIONIQ_SMTP_USERNAME', value: smtpUsername }
   { name: 'VISIONIQ_SMTP_PASSWORD', secretRef: 'smtp-password' }
+  { name: 'VISIONIQ_EMAIL_DISPATCH_LIMIT', value: emailDispatchLimit }
 ]
 var mediaVolume = { name: 'media', storageType: 'AzureFile', storageName: mediaStorage.name }
 var modelsVolume = { name: 'models', storageType: 'AzureFile', storageName: modelsReadOnly.name }
@@ -271,6 +284,7 @@ resource api 'Microsoft.App/containerApps@2025-01-01' = {
         { name: 'secret-key', value: secretKey }
         { name: 'edge-secret', value: edgeSecret }
         { name: 'smtp-password', value: smtpPassword }
+        { name: 'invite-secret', value: inviteSecret }
       ])
     }
     template: {
@@ -288,6 +302,10 @@ resource api 'Microsoft.App/containerApps@2025-01-01' = {
             { name: 'VISIONIQ_CORS_ORIGINS', value: webOrigin }
             { name: 'VISIONIQ_PUBLIC_APP_URL', value: webOrigin }
             { name: 'VISIONIQ_API_REQUESTS_PER_MINUTE', value: string(apiRequestsPerMinute) }
+            { name: 'VISIONIQ_RATE_LIMIT_MAIL_DEPLOYMENT', value: mailDeploymentLimit }
+            { name: 'VISIONIQ_RATE_LIMIT_REGISTER_DEPLOYMENT', value: registerDeploymentLimit }
+            { name: 'VISIONIQ_REGISTRATION_INVITE_ONLY', value: string(registrationInviteOnly) }
+            { name: 'VISIONIQ_INVITE_SECRET', secretRef: 'invite-secret' }
             // Uploads (up to 64 MiB) go straight to this app with a single-use ticket.
             { name: 'VISIONIQ_DIRECT_UPLOAD_ENABLED', value: 'true' }
           ])

@@ -121,6 +121,33 @@ class RateLimitedError(AppError):
         super().__init__(headers={"Retry-After": str(self.retry_after_s)})
 
 
+class DeploymentLimitError(RateLimitedError):
+    """A deployment-wide limit (all addresses and clients together) is used up. Says nothing
+    about any one address or client."""
+
+    code = "deployment_limit_reached"
+    message = (
+        "This deployment has reached its limit for account emails for now. Please try again later."
+    )
+
+
+class ModelUnavailableError(AppError):
+    """The model's checkpoint (or derived data) is not installed or failed verification here."""
+
+    status_code = 409
+    code = "model_unavailable"
+    message = "Checkpoint missing or invalid. Check Model Lab."
+
+
+class StorageUnavailableError(ServiceUnavailableError):
+    """The media store failed (the file was not stored, read or deleted)."""
+
+    code = "storage_unavailable"
+    message = (
+        "File storage is unavailable right now, so nothing was changed. Please try again later."
+    )
+
+
 def code_for_status(status_code: int) -> str:
     if status_code in _CODES_BY_STATUS:
         return _CODES_BY_STATUS[status_code]

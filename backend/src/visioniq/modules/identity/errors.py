@@ -38,3 +38,25 @@ class VerificationTokenExpiredError(AppError):
     status_code = 400
     code = "verification_token_expired"
     message = "This verification link has expired. Request a new one."
+
+
+class InvitationRequiredError(AppError):
+    """Invitation-only registration, and the request carried no invitation."""
+
+    status_code = 403
+    code = "invitation_required"
+    message = "Registration on this deployment is by invitation. Open the link in your invitation."
+
+
+class InvitationInvalidError(AppError):
+    """Wrong address, tampered, malformed or issued with another secret."""
+
+    status_code = 403
+    code = "invitation_invalid"
+    message = "This invitation is not valid for this email address. Ask for a new invitation."
+
+
+class InvitationExpiredError(AppError):
+    status_code = 403
+    code = "invitation_expired"
+    message = "This invitation has expired. Ask for a new invitation."

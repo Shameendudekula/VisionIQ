@@ -4,6 +4,7 @@ Every test uses its own temporary root. "Outside" directories next to the root s
 rest of the filesystem, and are checked to be untouched.
 """
 
+import errno
 import os
 import shutil
 import stat
@@ -403,3 +404,111 @@ def test_an_unreadable_directory_is_a_storage_error(layout: Layout) -> None:
             assert caught.value.reason == "EACCES"
     finally:
         media_dir.chmod(0o700)
+
+
+# ── filesystems without hard links (Azure Files over SMB) ─────
+
+
+@pytest.fixture
+def no_hard_links(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """os.link fails as on an Azure Files SMB mount; records each attempt."""
+    attempts: list[str] = []
+
+    def unsupported(*args: object, **kwargs: object) -> None:
+        attempts.append("link")
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    return attempts
+
+
+def test_without_hard_links_a_write_round_trips_privately(
+    layout: Layout, no_hard_links: list[str]
+) -> None:
+    assert write(layout.storage, data=b"0123456789") == 10
+    assert no_hard_links == ["link"]
+    assert read(layout.storage) == b"0123456789"
+    path = layout.root.joinpath(*KEY.parts)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert files_under(layout.root / ".tmp") == []
+
+
+def test_without_hard_links_existing_objects_are_never_overwritten(
+    layout: Layout, no_hard_links: list[str]
+) -> None:
+    write(layout.storage, data=b"first")
+
+    with pytest.raises(ObjectExistsError):
+        write(layout.storage, data=b"second")
+    assert read(layout.storage) == b"first"
+    assert files_under(layout.root / ".tmp") == []
+
+
+def test_without_hard_links_a_link_planted_as_the_object_is_not_followed(
+    layout: Layout, no_hard_links: list[str]
+) -> None:
+    directory = layout.root.joinpath(*KEY.parts[:-1])
+    directory.mkdir(parents=True)
+    (directory / KEY.parts[-1]).symlink_to(layout.outside / "secret.txt")
+
+    with pytest.raises(ObjectExistsError):
+        write(layout.storage, data=b"planted")
+    assert (layout.outside / "secret.txt").read_bytes() == b"outside"
+
+
+def test_without_hard_links_a_failed_rename_leaves_no_object(
+    layout: Layout, no_hard_links: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.EIO, "disk error", "/private/should/not/leak")
+
+    monkeypatch.setattr(os, "replace", failing)
+    with pytest.raises(StorageError) as caught:
+        write(layout.storage)
+    assert caught.value.reason == "EIO"
+    assert "/private" not in str(caught.value)
+    assert layout.storage.stat(KEY) is None  # the claim was removed
+    assert files_under(layout.root / ".tmp") == []
+
+
+def test_other_link_errors_are_not_retried_without_a_link(
+    layout: Layout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.EIO, "disk error")
+
+    monkeypatch.setattr(os, "link", failing)
+    with pytest.raises(StorageError) as caught:
+        write(layout.storage)
+    assert caught.value.reason == "EIO"
+    assert layout.storage.stat(KEY) is None
+
+
+def test_without_hard_links_concurrent_writers_of_one_key_leave_exactly_one_whole_object(
+    layout: Layout, no_hard_links: list[str]
+) -> None:
+    import threading
+
+    writers = 8
+    barrier = threading.Barrier(writers)
+    outcomes: dict[int, str] = {}
+
+    def writer(index: int) -> None:
+        payload = bytes([index]) * 4096
+        barrier.wait()
+        try:
+            write(layout.storage, data=payload, limit=8192)
+            outcomes[index] = "stored"
+        except ObjectExistsError:
+            outcomes[index] = "exists"
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(writers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    winners = [index for index, outcome in outcomes.items() if outcome == "stored"]
+    assert len(winners) == 1 and len(outcomes) == writers
+    assert read(layout.storage) == bytes([winners[0]]) * 4096  # whole, and the winner's
+    assert files_under(layout.root / ".tmp") == []

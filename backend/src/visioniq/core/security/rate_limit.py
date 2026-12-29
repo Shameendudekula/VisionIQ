@@ -145,6 +145,11 @@ class RateLimitKeys:
             rule, f"{self.prefix}:{rule.name}:{digest.hex()[:_KEY_DIGEST_HEX_CHARS]}"
         )
 
+    def deployment(self, rule: RateLimitRule) -> RateLimitKey:
+        """The single key of a deliberately deployment-wide rule (every client together). A
+        separate method, so that a global key is never built by accident with :meth:`key`."""
+        return self.key(rule, "deployment")
+
 
 @dataclass(frozen=True, slots=True)
 class Reservation:

@@ -54,7 +54,7 @@ from types import TracebackType
 from typing import Self
 
 from visioniq.core.config import Environment, Settings
-from visioniq.core.errors import RateLimitedError, ServiceUnavailableError
+from visioniq.core.errors import DeploymentLimitError, RateLimitedError, ServiceUnavailableError
 from visioniq.core.logging import get_logger
 from visioniq.core.security.client_address import (
     ClientAddress,
@@ -108,12 +108,15 @@ class LoginRules:
 class RegistrationRules:
     email: RateLimitRule
     ip: RateLimitRule
+    deployment: RateLimitRule | None = None  # every registration request, all clients together
 
     @classmethod
     def from_settings(cls, settings: Settings) -> Self:
+        spec = settings.rate_limit_register_deployment
         return cls(
             email=RateLimitRule("register:email", settings.rate_limit_register_email),
             ip=RateLimitRule("register:ip", settings.rate_limit_register_ip),
+            deployment=RateLimitRule("register:deployment", spec) if spec else None,
         )
 
 
@@ -126,10 +129,13 @@ class VerificationRules:
     mail_email: RateLimitRule
     verify_ip: RateLimitRule
     password_user: RateLimitRule
+    mail_deployment: RateLimitRule | None = None  # every email request, all clients together
 
     @classmethod
     def from_settings(cls, settings: Settings) -> Self:
+        spec = settings.rate_limit_mail_deployment
         return cls(
+            mail_deployment=RateLimitRule("mail:deployment", spec) if spec else None,
             resend_email=RateLimitRule("resend:email", settings.rate_limit_resend_email),
             resend_ip=RateLimitRule("resend:ip", settings.rate_limit_resend_ip),
             mail_email=RateLimitRule("mail:email", settings.rate_limit_mail_email),
@@ -251,7 +257,12 @@ class AuthAdmission:
         self, kind: EmailRequestKind, *, email: str, client: ClientAddress
     ) -> None:
         """Count one register or resend request against its address, its IP (when known) and
-        the shared ``mail:email`` rule, all or nothing. The entries are never released."""
+        the shared ``mail:email`` rule, all or nothing. The entries are never released.
+
+        Then, when configured, against the deployment-wide rules (``mail:deployment``, and
+        ``register:deployment`` for registrations). They count only requests the rules above
+        accepted, so a client blocked there never uses the deployment's allowance; when they
+        refuse, the entries above are released and :class:`DeploymentLimitError` is raised."""
         ip = self._admit_client(client)  # production: rejects before any I/O
         email = normalize_email(email)
         if kind is EmailRequestKind.REGISTER:
@@ -265,7 +276,17 @@ class AuthAdmission:
         ]
         if ip is not None:
             path.append(self._keys.key(ip_rule, ip))
-        await self._limiter.reserve(path)
+        reservation = await self._limiter.reserve(path)
+        shared = [self._verification_rules.mail_deployment]
+        if kind is EmailRequestKind.REGISTER:
+            shared.append(self._registration_rules.deployment)
+        deployment = [self._keys.deployment(rule) for rule in shared if rule is not None]
+        if deployment:
+            try:
+                await self._limiter.reserve(deployment)
+            except RateLimitedError as exc:
+                await self._limiter.release(reservation)
+                raise DeploymentLimitError(exc.retry_after_ms) from None
 
     def verification(self, *, client: ClientAddress) -> "_VerificationGuard":
         return _VerificationGuard(self, client)

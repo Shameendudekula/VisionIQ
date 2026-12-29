@@ -11,6 +11,7 @@ from redis.exceptions import RedisError
 from starlette.concurrency import run_in_threadpool
 
 from visioniq.api.deps import DbSessionDep, ResourcesDep, SettingsDep
+from visioniq.core.errors import ModelUnavailableError
 from visioniq.core.limits import (
     InferencePausedError,
     LiveTransportError,
@@ -96,9 +97,9 @@ async def capture(
     await check_runtime_allowance(client, settings)
     model_key = CLS if mode == "match" else DET
     if not available(model_key):
-        raise HTTPException(409, "Live model checkpoint unavailable")
+        raise ModelUnavailableError("Live model checkpoint unavailable")
     if mode == "trained" and not installed():
-        raise HTTPException(409, "Generated training data unavailable")
+        raise ModelUnavailableError("Generated training data unavailable")
     key = "live:" + str(user.user.id)
     # Token bucket allows small bursts with a bounded sustained compute budget.
     allowed = await cast(

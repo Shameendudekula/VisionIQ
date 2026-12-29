@@ -14,7 +14,7 @@ flowchart LR
   V -- "/api/v1/* + x-visioniq-edge secret" --> A
   B -- "camera: wss:// + single-use ticket" --> A
   B -- "uploads up to 64 MB: POST /api/v1/direct/media/* + single-use ticket" --> A
-  subgraph ACA[Azure Container Apps, Sweden Central, Consumption]
+  subgraph ACA[Azure Container Apps, Austria East, Consumption]
     A[visioniq-api 0..1<br/>API + outbox relay + notifier]
     M[visioniq-ml 0..1<br/>consolidated ML runtime]
     J[jobs: sweep every 3 h,<br/>migrate, models]
@@ -72,7 +72,7 @@ Run these yourself; nothing in this repository runs them. Have the Azure CLI (`a
 
 ### 1. Accounts and data services
 
-1. **Neon:** create a project in an EU region (Frankfurt is closest to Sweden Central). From **Connect**, copy both connection strings: the **pooled** one (host contains `-pooler`) and the **direct** one (pooling off). In both, change the scheme to `postgresql+psycopg://` and keep `sslmode=require`.
+1. **Neon:** create a project in an EU region (Frankfurt is close to Austria East). From **Connect**, copy both connection strings: the **pooled** one (host contains `-pooler`) and the **direct** one (pooling off). In both, change the scheme to `postgresql+psycopg://` and keep `sslmode=require`.
 2. **Upstash:** create one Redis database in an EU region with TLS. Note the host, the password and the `rediss://default:<password>@<host>:6379/0` URL.
 3. **Gmail:** create a dedicated account for VisionIQ (never your personal one), enable 2-Step Verification and create an app password. `python3 scripts/setup_mailbox.py` (without `--local`) checks the login without sending anything; it prompts in your terminal, so the password never appears in chat or shell history.
 
@@ -96,13 +96,13 @@ The backend Dockerfile picks the lock by architecture: `requirements-linux-amd64
 
 ```sh
 az login && az account show --query "{name:name, offer:offerId}"   # the Azure for Students subscription
-az group create -n visioniq -l swedencentral
+az group create -n visioniq -l austriaeast
 mkdir -p ~/.config/visioniq && chmod 700 ~/.config/visioniq && umask 077
 python3 -c "import secrets; print(secrets.token_urlsafe(48))" > ~/.config/visioniq/edge-secret
 python3 -c "import secrets; print(secrets.token_urlsafe(48))" > ~/.config/visioniq/app-key
 ```
 
-Create a parameters file **outside the repository** (for example `~/.config/visioniq/azure.parameters.json`, mode 600) with `backendImage`, `mlImage`, `webOrigin` (your Vercel production URL), `redisHost`, `smtpUsername`, `emailFrom` and the seven secure values (`databaseUrl` = pooled, `databaseDirectUrl` = direct, `redisUrl`, `redisPassword`, `secretKey`, `edgeSecret`, `smtpPassword`). The safeguard parameters have conservative defaults ([Safeguards](#safeguards)); override them here if needed. Then:
+Create a parameters file **outside the repository** (for example `~/.config/visioniq/azure.parameters.json`, mode 600) with `backendImage`, `mlImage`, `webOrigin` (your Vercel production URL), `redisHost`, `smtpUsername`, `emailFrom` and the eight secure values (`databaseUrl` = pooled, `databaseDirectUrl` = direct, `redisUrl`, `redisPassword`, `secretKey`, `edgeSecret`, `smtpPassword`, `inviteSecret`). The safeguard parameters have conservative defaults ([Safeguards](#safeguards)); override them here if needed. Then:
 
 ```sh
 P=$HOME/.config/visioniq/azure.parameters.json
@@ -125,7 +125,7 @@ Import the repository with **Root Directory** `frontend`. Set these Production e
 | `NEXT_PUBLIC_WS_URL` | `wss://<apiOrigin host>/api/v1` |
 | `NEXT_PUBLIC_LIVE_TRANSPORT` | `websocket` |
 | `NEXT_PUBLIC_DIRECT_UPLOAD_URL` | `https://<apiOrigin host>/api/v1` |
-| `VISIONIQ_API_ORIGIN` | the `apiOrigin` output, for example `https://visioniq-api.<id>.swedencentral.azurecontainerapps.io` |
+| `VISIONIQ_API_ORIGIN` | the `apiOrigin` output, for example `https://visioniq-api.<id>.austriaeast.azurecontainerapps.io` |
 | `VISIONIQ_EDGE_SECRET` | the contents of `~/.config/visioniq/edge-secret` |
 
 **Keep it private:** Settings → Deployment Protection → Vercel Authentication → **All Deployments**. On Hobby this restricts every URL of the project, including the production `*.vercel.app` URL, to your own Vercel login (Hobby also allows one shareable link and one external user). Leave it on until hosted-inference permission is established; a reviewer link is not a licence.
@@ -135,7 +135,7 @@ Only `NEXT_PUBLIC_*` values reach the browser; the edge secret is used by the ro
 ### 5. Budget alerts
 
 ```sh
-az deployment sub create -l swedencentral -f deploy/azure/budget.bicep \
+az deployment sub create -l austriaeast -f deploy/azure/budget.bicep \
   -p contactEmail=<your address> startDate=$(date -u +%Y-%m-01T00:00:00Z)
 ```
 
@@ -183,10 +183,38 @@ All are environment settings, off in local Compose, set by `main.bicep` paramete
 | `liveMaxSessionsTotal` | 3 | Camera sessions open at once. | "The live camera is at capacity right now…" |
 | `liveMaxSessionSeconds` | 300 | One camera session's length. | "Live sessions have a time limit…" |
 | `apiRequestsPerMinute` | 300 | Requests per client address per minute (in the API process; no Redis commands). | 429 with `Retry-After` |
+| `mailDeploymentLimit` | `100/86400` | Account emails (registration, resend, password reset) across all addresses and clients, per rolling 24 h. Counted only after the per-address and per-client limits accept a request, so a client blocked there never uses it up. Keeps the dedicated Gmail account under its daily sending quota. | 429 `deployment_limit_reached`, "This deployment has reached its limit for account emails for now…" |
+| `registerDeploymentLimit` | `30/86400` | Registration requests across all clients, per rolling 24 h. | as above |
+| `emailDispatchLimit` | `150/86400` | SMTP attempts across the deployment, per rolling 24 h, **retries included** (each email can take up to six attempts, so the request limit above does not bound them). Counted by the notifier in the database under an advisory lock, so the long-running notifier and the sweep job's notifier share it. Attempts are counted conservatively (every claim, including ones released before sending). At the cap, due emails wait; one that is still waiting when its registration expires (24 h) is cancelled. | Nothing for the user (the request was already accepted); the notifier logs `outbox_dispatch_cap_reached` once. |
+| `registrationInviteOnly` (+ `inviteSecret`) | true | Registration needs an invitation for that address ([Invitations](#invitations)). | 403 `invitation_required` / `invitation_invalid` / `invitation_expired` |
 | Upload size | 64 MB | Fixed in the application. | 413 |
 | `inferencePaused` | false | Pause switch, below. | "Inference is paused on this deployment…" |
 
 The per-user and per-workspace limits of the application (active jobs per workspace, camera sessions per user, login and registration limits) still apply.
+
+### Invitations
+
+Hosted registration is invitation-only (`registrationInviteOnly`, on by default in `main.bicep`). An invitation is a link signed with `inviteSecret` (HMAC-SHA256) for one email address, valid for 1 to 30 days; it needs no database table. `POST /auth/register` checks it before any rate-limit reservation, database access or email, so an uninvited request sends nothing. Existing accounts, sign-in and password reset are unaffected.
+
+- **Bound to one address**: the address is part of the signature, not of the token, so a token works only for the address it was issued to; the verification email is still required, so a forwarded link is useless without that mailbox.
+- **Replay**: a link can be used again until it expires, but only for its own address, and an existing account is never overwritten: at most it sends that address another verification email, within the per-address limits (3 an hour, 5 a day).
+- **Expiry and rotation**: expired links are refused (`invitation_expired`); replacing `inviteSecret` withdraws every unused invitation at once.
+- **Leakage**: the link is `https://<app>/register#invite=…&email=…`. The part after `#` is never sent to any server, so it does not appear in Vercel's or Azure's request logs; the page reads it and removes it from the address bar and history, every page sends `Referrer-Policy: no-referrer`, the API receives the token only in the request body, access logs are off, and validation errors never echo submitted values.
+
+Issue one locally, reading `inviteSecret` from your private parameters file (the command prints only the link; nothing is sent to Azure, and the API does not have to be awake):
+
+```sh
+cd backend && python -m visioniq.core.security.invites --email reviewer@example.org --days 14 \
+  --app-url https://<your-app>.vercel.app --parameters-file ~/.config/visioniq/azure.parameters.json
+```
+
+Send the link to the reviewer; it opens `/register` with the address filled in. (`az containerapp exec -g visioniq -n visioniq-api --command "python -m visioniq.core.security.invites --email … --days 14"` works too, while a replica is running.)
+
+Every page except sign-in, registration and recovery needs an account, and direct requests to the Azure address are refused without the edge header (`edgeSecret`), so the invitation gate cannot be bypassed there. Vercel Authentication (Hobby: you plus one external user) can be added on top, but is not needed for this.
+
+### Storage on Azure Files
+
+Azure Files over SMB does not support hard links ([Microsoft](https://learn.microsoft.com/en-us/azure/storage/files/files-smb-protocol)). Media writes normally publish a finished temporary file with a hard link (never overwriting); on Azure Files the link fails with `ENOTSUP`, and the store instead claims the key with an exclusive create and renames the finished file over the claim. Existing objects are still never overwritten and links are still never followed. A process killed between the two steps leaves an empty file under a key that no database row refers to, so users never see it, and the orphan clean-up in the sweep job (every 3 hours, objects older than an hour) removes it. Storage failures are reported as `storage_unavailable` ("File storage is unavailable right now…").
 
 ### Pausing inference safely
 
@@ -289,23 +317,26 @@ Upstash Free allows 500K commands a month. `python3 deploy/azure/cost_model.py` 
 
 ## Costs
 
-`python3 deploy/azure/cost_model.py` reproduces these figures from list prices (Sweden Central, read 26 December 2026) and the assumptions at the top of the script. They are **estimates, not bills**. Plan with the **conservative** column: it assumes the Container Apps free grant does not apply to Azure for Students, which is not documented either way.
+`python3 deploy/azure/cost_model.py` reproduces these figures from the Azure Retail Prices API for **Austria East**, where the deployment runs (read 28 December 2026), and the assumptions at the top of the script. Container Apps compute there costs $0.000031 per vCPU-second and $0.000004 per GiB-second, about 29% more than Sweden Central; Azure Files (transaction optimised, LRS) is $0.0577 per GB-month; Log Analytics is free for the first 5 GB, then $2.99 per GB. They are **estimates, not bills**. Plan with the **conservative** column: it assumes the Container Apps free grant does not apply to Azure for Students, which is not documented either way.
 
 Assumptions: a visit keeps the API app busy for 8 minutes (plus the 180 s cool-down), half the visits run inference for 4 minutes (plus start-up and the about 4-minute idle tail), and the sweep job runs every 3 hours. At 300 and 1,000 sessions, 20% and 35% of visit time overlaps with another visit.
 
 | Monthly sessions | API app hours | ML hours | **Conservative (no grant)** | With the grant, if it applies |
 |---|---|---|---|---|
-| 60 | 11 | 4.6 | **$2.36** | $0.20 |
-| 300 | 44 | 18.5 (capped at 10) | **$8.27** before the cap | $2.83 |
-| 1,000 | 119 | 50 (capped at 10) | **$21.74** before the cap | $16.18 |
+| 60 | 11 | 4.6 | **$3.01** | $0.20 |
+| 300 | 44 | 18.5 (limited to 10) | **$10.66** without the limit | $3.59 |
+| 1,000 | 119 | 50 (limited to 10) | **$28.09** without the limit | $20.91 |
 
-**What the safeguards cap.** The ML runtime cannot run more than `mlMonthlyRuntimeBudgetSeconds` (10 h): at most **$1.62** for the ML app, plus **$1.08** for the API app running alongside and **$0.22** for the sweeps, **$2.92** in all, whatever anyone does with the application. At 300 or more sessions the cap is reached and inference pauses for the rest of the month with a clear message; the figures above "before the cap" show what that traffic would cost without it.
+**Application limits are not spending limits.** The limits below are enforced by VisionIQ itself, and they bound how much compute the *application* asks for. They are not an Azure spending cap, and nothing here guarantees a maximum bill: Azure bills whatever runs. The only hard stop is the Azure for Students **spending limit**, which disables the subscription (rather than charging a card) when the credit is used up. The budget alerts ($1, $3, $5) only notify.
 
-**What they cannot cap.** The API app scales on HTTP requests, and the platform counts every request, including ones the API refuses. Anything that keeps sending requests to the API host keeps one API replica running: up to **$77.76 a month** if it never stops. Ordinary visits cost far less (11 to 119 API hours above). This is the main cost risk. It is covered by the $1, $3 and $5 alerts and the [ingress switch](#pausing-inference-safely), and in the end by the spending limit, which stops the subscription rather than charging a card.
+**What the application's limits bound.** The ML runtime is meant not to run more than `mlMonthlyRuntimeBudgetSeconds` (10 h): an estimated **$2.11** for the ML app, plus **$1.40** for the API app running alongside and **$0.28** for the sweeps, about **$3.79** in all. At 300 or more sessions the limit is reached and inference pauses for the rest of the month with a clear message; the figures "without the limit" show what that traffic would cost otherwise.
 
-- **Target $0 to 3:** met at about 60 sessions a month, conservatively.
-- **Ceiling $5:** the inference cap keeps the ML side under it; the API side depends on traffic and needs the alerts.
-- Included: Container Apps compute and requests, Azure Files (about 1.6 to 4.6 GB and the transactions), Log Analytics (under the 5 GB free tier because of the daily cap). No registry, no environment fee, no idle charge (nothing has a minimum replica), no public IP charge. Vercel Hobby, Neon Free and Upstash Free cost nothing within their limits.
+**What they cannot bound.** The API app scales on HTTP requests, and the platform counts every request, including ones the API refuses (for example a 403 at the direct Azure address). Anything that keeps sending requests to the API host keeps one API replica running: about **$101 a month** if it never stops. Ordinary visits cost far less (11 to 119 API hours above). This is the main cost risk. It is covered by the alerts and the [ingress switch](#pausing-inference-safely), and in the end by the spending limit.
+
+- **Target $0 to 3:** about 60 sessions a month, conservatively ($3.01), or far more if the grant applies.
+- **$5 budget:** the inference limit keeps the ML side well under it; the API side depends on traffic and needs the alerts.
+- **Environment management meter.** A "Management (hour)" meter ($0.10 per hour, effective 1 November 2026) applies, per the pricing page, to Dedicated profiles, private endpoints and planned maintenance. This environment has none (Consumption profile only, no VNet, no maintenance window), so it is not counted. Microsoft's billing page is ambiguous, so after the first full day check the billed meters (`az consumption usage list --start-date <day> --end-date <day> --query "[?contains(instanceId,'visioniq')].{meter:meterDetails.meterName,cost:pretaxCost}" -o table`). If it appears, it is about $73 a month: pause and investigate before going on.
+- Included: Container Apps compute and requests, Azure Files (about 1.6 to 4.6 GB and the transactions), Log Analytics (under the 5 GB free tier because of the daily cap). No registry, no idle charge (nothing has a minimum replica), no public IP charge. Vercel Hobby, Neon Free and Upstash Free cost nothing within their limits.
 - **Egress:** media served to visitors leaves Azure. Check the subscription's outbound data allowance before relying on it for video-heavy use.
 - **Neon:** about 0.25 CU while the API app is awake, plus 5 minutes after each use and each sweep run; roughly 30 to 40 CU-hours of the 100 included at 1,000 sessions.
 
@@ -336,6 +367,20 @@ Assumptions: a visit keeps the API app busy for 8 minutes (plus the 180 s cool-d
 - Checkpoints need no backup: the `models` job downloads and verifies them again.
 - Secrets: kept in your private parameters file and Vercel; keep an offline copy of `~/.config/visioniq`.
 
+**Updating a running deployment** (new image, no infrastructure change, no migration unless the release adds one):
+
+```sh
+# Immutable digests from the Publish images run (docker buildx imagetools inspect <image>:<tag>)
+B=ghcr.io/<owner>/visioniq-backend@sha256:<digest>
+M=ghcr.io/<owner>/visioniq-ml@sha256:<digest>
+az containerapp update -g visioniq -n visioniq-api --image $B   # every container of the app (api, relay, notifier) runs this image
+az containerapp update -g visioniq -n visioniq-ml --image $M
+for job in visioniq-migrate visioniq-sweep; do az containerapp job update -g visioniq -n $job --image $B; done
+az containerapp job update -g visioniq -n visioniq-models --image $M
+```
+
+Settings that `main.bicep` would set can be applied the same way, without redeploying the template: `az containerapp update ... --set-env-vars NAME=value` for plain values, and `az containerapp secret set -g visioniq -n visioniq-api --secrets name=value` followed by `--set-env-vars NAME=secretref:name` for secrets. Keep the parameters file in step, so a later template deployment does not undo them.
+
 **Rollback:**
 - Application: `az containerapp update -g visioniq -n visioniq-api --image ghcr.io/<owner>/visioniq-backend:<previous tag>` (and `visioniq-ml` with the ML image); Vercel → Deployments → Promote the previous deployment.
 - Settings: redeploy `main.bicep` with the previous parameters file.
@@ -363,6 +408,17 @@ Four separate questions, checked against the official sources on 27 and 28 Decem
 | **Datasets** | COCO: annotations under CC BY 4.0; "The COCO Consortium does not own the copyright of the images", which are subject to the Flickr Terms of Use. ImageNet (access agreement, as reproduced on the Hugging Face gated copy; the primary image-net.org page could not be retrieved): "Researcher shall use the Database only for non-commercial research and educational purposes." Neither text addresses models trained on the data. | The dataset terms bind people who use the data; whether they extend to a model trained on it is not stated. |
 | **Hosted inference** (serving results to the public) | Not addressed by any of the above. | **Unresolved.** |
 | **Derived classifier** (`generated-regions-v1.data`) | Features computed by the COCO-trained detector from locally generated drawings. | Treated like the weights: never committed or published; uploaded privately. |
+
+Explicitly licensed alternatives (checked 29 December 2026 against the publishers' own pages; none is installed or enabled, and adding one is a model change that needs approval and new verification):
+
+| Candidate | Licence that names the weights | Training data | Notes |
+|---|---|---|---|
+| **RF-DETR Nano / Small** (detector) | Apache 2.0; the README says "Commercially usable under Apache 2.0... including self-hosted deployments" ([roboflow/rf-detr](https://github.com/roboflow/rf-detr)) | COCO fine-tuning; Objects365 pre-training (no published licence); DINOv2 backbone | Already in the registry with pinned SHA-256, as development-only (ADR-0004: provenance of the pre-training data not cleared). Needs the `rfdetr` package in the ML image. XL/2XL sizes are under a different licence (PML 1.0). |
+| **DINOv2** (features; ImageNet linear heads) | "DINOv2 code and model weights are released under the Apache License 2.0" ([facebookresearch/dinov2](https://github.com/facebookresearch/dinov2)) | 142 M unlabelled images; the classification heads are evaluated on ImageNet-1k | Would replace ResNet-50 for classification, matching and the trained mode; a new model, not a swap. |
+| DETR-R50 (detector) | `apache-2.0` in the Hugging Face metadata only ([facebook/detr-resnet-50](https://huggingface.co/facebook/detr-resnet-50)); the archived GitHub repository does not say the checkpoints are covered | COCO 2017 | Weaker evidence than the two above. |
+| ResNet-50 on Hugging Face ([microsoft/resnet-50](https://huggingface.co/microsoft/resnet-50), [timm/resnet50.a1_in1k](https://huggingface.co/timm/resnet50.a1_in1k)) | `apache-2.0` in the metadata; no licence text in the cards | ImageNet-1k | An explicit licence from the publisher, but the ImageNet terms question remains. |
+
+An explicit weight licence is permission from the weights' publisher; it does not by itself settle what the training datasets' terms imply. ImageNet's own terms page (image-net.org) refused connections on both checks, so the ImageNet wording above comes from the access agreement as reproduced on the Hugging Face gated copy.
 
 Options, for your decision (none is applied; the models are not replaced):
 

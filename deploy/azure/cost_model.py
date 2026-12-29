@@ -3,9 +3,13 @@
     python3 deploy/azure/cost_model.py            # the three standard scenarios
     python3 deploy/azure/cost_model.py --json     # machine-readable
 
-These are ESTIMATES from list prices and usage assumptions, not measurements of a cloud bill.
-Prices: Azure retail prices for Sweden Central (Container Apps Consumption, Azure Files Standard
-LRS transaction optimised, Log Analytics), read 2026-12-26. Re-read them before relying on this.
+These are ESTIMATES from list prices and usage assumptions, not measurements of a cloud bill,
+and nothing here is a spending cap: Azure bills what runs. The only hard stop is the Azure for
+Students spending limit (the subscription is disabled when the credit is used up).
+Prices: Azure Retail Prices API for Austria East, where the deployment runs (Container Apps
+Consumption, Azure Files Standard LRS transaction optimised, Log Analytics), read 2026-12-28.
+Container Apps compute there is about 29% dearer than Sweden Central ($0.000024 per vCPU-s).
+Re-read them before relying on this.
 
 Billing facts used (Microsoft Container Apps billing documentation):
 - A replica that exists because of a scale rule (minReplicas = 0) is billed at the ACTIVE rate for
@@ -15,21 +19,24 @@ Billing facts used (Microsoft Container Apps billing documentation):
   an Azure for Students subscription receives it is NOT documented. The CONSERVATIVE figure (no
   grant) is the one to plan with until the first invoice shows otherwise; the with-grant figure is
   shown only for comparison.
-- No environment management charge: Consumption profile only, no private endpoint, no planned
-  maintenance window.
+- Environment management ("Management (hour)", $0.10 per hour, a meter effective 2026-11-01):
+  the pricing page applies it to Dedicated profiles, private endpoints and planned maintenance;
+  this environment has none of them (Consumption profile only, no VNet, no maintenance window),
+  so it is not counted. Microsoft's billing page is ambiguous, so check the first day of usage
+  for this meter (docs/cloud-deployment.md#costs); if it appears, it is about $73 per month.
 """
 
 import argparse
 import json
 from dataclasses import asdict, dataclass
 
-VCPU_S = 0.000024  # USD per active vCPU-second
-GIB_S = 0.000003  # USD per active GiB-second
+VCPU_S = 0.000031  # USD per active vCPU-second (Austria East)
+GIB_S = 0.000004  # USD per active GiB-second (Austria East)
 REQUESTS_PER_M = 0.40
 GRANT_VCPU_S = 180_000
 GRANT_GIB_S = 360_000
 GRANT_REQUESTS = 2_000_000
-FILES_GB_MONTH = 0.06
+FILES_GB_MONTH = 0.0577
 FILES_WRITE_PER_10K = 0.015
 FILES_READ_PER_10K = 0.0015
 LOGS_FREE_GB = 5.0
@@ -176,7 +183,7 @@ def redis_month(u: RedisUsage) -> dict[str, float]:
     }
 
 
-# ── the ceiling the safeguards impose (main.bicep defaults) ─────────────────────────────────
+# ── compute bounded by the application's limits (main.bicep defaults): not a spending cap ──
 ML_RUNTIME_BUDGET_S = (
     36_000  # VISIONIQ_ML_MONTHLY_RUNTIME_BUDGET_S: ML uptime, idle tails included
 )
@@ -186,7 +193,8 @@ MONTH_S = 30 * 86_400
 def ceiling(
     sizing: Sizing = Sizing(), ml_budget_s: float = ML_RUNTIME_BUDGET_S
 ) -> dict[str, float]:
-    """Worst cases, no grant. The ML runtime cannot run longer than its budget whatever anyone
+    """Worst cases, no grant, from the APPLICATION's limits (not Azure spending limits). The ML
+    runtime is meant not to run longer than its budget whatever anyone
     does (it meters itself and stops renewing its wake-up). The API app has no such cap in the
     application: anything that sends it requests keeps a replica (HTTP scale rule), so its
     always-on cost is shown as the residual risk the budget alerts and the pause procedure cover."""
@@ -257,9 +265,9 @@ def main() -> None:
         )
     c = ceiling()
     print(
-        f"\nCeiling from the safeguards (no grant): ML {c['ml_budget_hours']} h at budget "
-        f"${c['ml_at_budget']:.2f} + API alongside ${c['api_while_ml_runs']:.2f} + sweeps "
-        f"${c['sweeps']:.2f} = ${c['capped_total']:.2f}"
+        f"\nCompute bounded by the app's limits (estimate, no grant, not a spending cap): ML "
+        f"{c['ml_budget_hours']} h at budget ${c['ml_at_budget']:.2f} + API alongside "
+        f"${c['api_while_ml_runs']:.2f} + sweeps ${c['sweeps']:.2f} = ${c['capped_total']:.2f}"
     )
     print(
         f"Not capped by the app: API kept up around the clock by outside traffic "

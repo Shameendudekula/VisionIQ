@@ -11,6 +11,8 @@ from typing import Final
 
 from fastapi import APIRouter, Request, Response, status
 
+from visioniq.api.deps import SettingsDep
+from visioniq.core.config import Settings
 from visioniq.core.errors import AppError
 from visioniq.core.logging import get_logger
 from visioniq.core.security.cookies import (
@@ -22,6 +24,7 @@ from visioniq.core.security.cookies import (
     set_session_cookies,
 )
 from visioniq.core.security.csrf import issue_csrf_token, verify_csrf_token
+from visioniq.core.security.invites import InviteCheck, check_invite
 from visioniq.core.security.opaque_tokens import token_hash_from_value
 from visioniq.core.security.passwords import HashingCapacityError, PasswordHasher
 from visioniq.core.security.session_tokens import (
@@ -39,6 +42,9 @@ from visioniq.modules.identity.dependencies import (
 from visioniq.modules.identity.errors import (
     CurrentPasswordIncorrectError,
     InvalidCredentialsError,
+    InvitationExpiredError,
+    InvitationInvalidError,
+    InvitationRequiredError,
     UnauthenticatedError,
     VerificationTokenInvalidError,
 )
@@ -51,6 +57,7 @@ from visioniq.modules.identity.schemas import (
     LoginRequest,
     PublicUser,
     PublicWorkspace,
+    RegisterRequest,
     UpdateMeRequest,
     VerifiedResponse,
     VerifyEmailRequest,
@@ -93,17 +100,42 @@ async def _email_request(
     return AcceptedResponse()
 
 
+def _require_invitation(settings: Settings, body: RegisterRequest) -> None:
+    """Invitation-only deployments: the invitation must be signed for this address and unexpired.
+    Checked before any rate-limit reservation, database access or email."""
+    if not settings.registration_invite_only:
+        return
+    if not body.invite:
+        raise InvitationRequiredError
+    assert settings.invite_secret is not None  # enforced by Settings
+    secret = settings.invite_secret.get_secret_value().encode()
+    result = check_invite(secret, str(body.email), body.invite)
+    if result is InviteCheck.EXPIRED:
+        raise InvitationExpiredError
+    if result is not InviteCheck.VALID:
+        raise InvitationInvalidError
+
+
 @router.post("/register", status_code=status.HTTP_202_ACCEPTED, summary="Start registration")
 async def register(
-    body: EmailRequest,
+    body: RegisterRequest,
     response: Response,
     auth: AuthDep,
     service: IdentityServiceDep,
     client: ClientAddressDep,
+    settings: SettingsDep,
 ) -> AcceptedResponse:
     """Always 202 with the same body, whether the address is new, pending or already has an
     account. No cookies are set. A verification email follows only for new or pending
-    addresses."""
+    addresses. On invitation-only deployments a missing, invalid or expired invitation is 403
+    (``invitation_required``, ``invitation_invalid``, ``invitation_expired``) whatever the
+    address's state."""
+    started = time.monotonic()
+    try:
+        _require_invitation(settings, body)
+    except AppError:
+        await _respond_no_sooner_than(started)
+        raise
     return await _email_request(EmailRequestKind.REGISTER, body, response, auth, service, client)
 
 

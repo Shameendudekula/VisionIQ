@@ -24,7 +24,7 @@ from typing import Final
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from visioniq.core.errors import NotFoundError, ServiceUnavailableError
+from visioniq.core.errors import NotFoundError, ServiceUnavailableError, StorageUnavailableError
 from visioniq.core.ids import uuid7
 from visioniq.core.logging import get_logger
 from visioniq.core.pagination import Cursor, decode_cursor, encode_cursor
@@ -93,12 +93,12 @@ async def read_body(chunks: AsyncIterable[bytes], *, max_bytes: int, timeout_s: 
     return bytes(body)
 
 
-def _unavailable(event: str, exc: StorageError, **fields: object) -> ServiceUnavailableError:
+def _unavailable(event: str, exc: StorageError, **fields: object) -> StorageUnavailableError:
     if isinstance(exc, InsufficientStorageError):
         logger.warning("media_storage_low_space", **fields)
     else:
         logger.error(event, operation=exc.operation, reason=exc.reason, **fields)
-    return ServiceUnavailableError()
+    return StorageUnavailableError()
 
 
 @dataclass(frozen=True)
@@ -265,7 +265,9 @@ class MediaService:
                 await slots.acquire()
         except TimeoutError:
             logger.warning("media_upload_capacity_reached")
-            raise ServiceUnavailableError from None
+            raise ServiceUnavailableError(
+                "Too many uploads are in progress. Please try again in a moment."
+            ) from None
         try:
             yield
         finally:

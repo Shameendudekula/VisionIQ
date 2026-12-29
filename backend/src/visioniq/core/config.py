@@ -185,6 +185,24 @@ class Settings(BaseSettings):
         ),
     )
 
+    registration_invite_only: bool = Field(
+        default=False,
+        description=(
+            "Invitation-only registration (docs/cloud-deployment.md#invitations): POST "
+            "/auth/register then needs an invitation issued for that address with "
+            "VISIONIQ_INVITE_SECRET (python -m visioniq.core.security.invites). Existing "
+            "accounts are unaffected."
+        ),
+    )
+    invite_secret: SecretStr | None = Field(
+        default=None,
+        repr=False,
+        description=(
+            "Signs invitations (at least 32 characters, distinct from the other secrets). "
+            "Rotating it withdraws every invitation not yet used."
+        ),
+    )
+
     edge_proxy_secret: SecretStr | None = Field(
         default=None,
         repr=False,
@@ -233,6 +251,15 @@ class Settings(BaseSettings):
     rate_limit_resend_ip: RateLimitSetting = RateLimitSpec(limit=10, window_s=3600)
     # Shared by registration and resend: caps how often any one address can be emailed.
     rate_limit_mail_email: RateLimitSetting = RateLimitSpec(limit=5, window_s=86_400)
+    # Deployment-wide (all addresses and clients together), counted only for requests that the
+    # per-address and per-client rules above accept. Off unless set; the cloud profile sets
+    # them so the sending mailbox's daily quota cannot be used up by many clients at once.
+    rate_limit_mail_deployment: RateLimitSetting | None = None  # register, resend and reset
+    rate_limit_register_deployment: RateLimitSetting | None = None
+    # The notifier's own cap on SMTP attempts (retries included), all emails together: the limits
+    # above count requests, and each email can take up to six attempts. Enforced in the database
+    # (the notifier has no Redis), so every notifier process shares it. Off unless set.
+    email_dispatch_limit: RateLimitSetting | None = None
     rate_limit_verify_ip: RateLimitSetting = RateLimitSpec(limit=20, window_s=900)
     rate_limit_password_user: RateLimitSetting = RateLimitSpec(limit=5, window_s=900)
 
@@ -415,7 +442,7 @@ class Settings(BaseSettings):
     direct_upload_enabled: bool = False
     direct_upload_ticket_ttl_s: int = Field(default=120, ge=10, le=900)
 
-    @field_validator("edge_proxy_secret")
+    @field_validator("edge_proxy_secret", "invite_secret")
     @classmethod
     def _edge_secret_length(cls, value: SecretStr | None) -> SecretStr | None:
         if value is not None and len(value.get_secret_value()) < 32:
@@ -521,6 +548,12 @@ class Settings(BaseSettings):
                 f"must add up to at most {LOGIN_ACCOUNT_CEILING} guesses per account "
                 f"(configured: {combined})"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_invitations(self) -> Self:
+        if self.registration_invite_only and self.invite_secret is None:
+            raise ValueError("VISIONIQ_REGISTRATION_INVITE_ONLY needs VISIONIQ_INVITE_SECRET")
         return self
 
     @model_validator(mode="after")

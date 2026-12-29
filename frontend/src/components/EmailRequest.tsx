@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "@/lib/api";
 import { AccountError, AccountField, AccountSubmit, AuthFrame, BackToLogin } from "./Account";
 import LocalMailbox from "./LocalMailbox";
@@ -28,6 +28,21 @@ export default function EmailRequest({mode}: {mode: keyof typeof requests}) {
   const [address, setAddress] = useState("");
   const request = requests[mode];
 
+  // An invitation link (/register#invite=…&email=…) fills in its address; the invitation is sent
+  // with the request (invitation-only deployments need it, others ignore it). It travels in the
+  // fragment, which browsers never send to a server (no request logs, no Referer), and is removed
+  // from the address bar and history as soon as it has been read.
+  const invite = useRef<string | null>(null);
+  useEffect(() => {
+    if (mode !== "register" || !window.location.hash) return;
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    invite.current = params.get("invite");
+    const invited = params.get("email");
+    const field = document.getElementById("email") as HTMLInputElement | null;
+    if (invited && field && !field.value) field.value = invited;
+    window.history.replaceState(window.history.state, "", window.location.pathname);
+  }, [mode]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -35,8 +50,9 @@ export default function EmailRequest({mode}: {mode: keyof typeof requests}) {
     setError("");
     const email = String(new FormData(event.currentTarget).get("email")).trim();
     try {
+      const token = mode === "register" ? invite.current : null;
       const response = await api<{message: string}>("/auth/" + request.path, {
-        method: "POST", body: JSON.stringify({email})
+        method: "POST", body: JSON.stringify(token ? {email, invite: token} : {email})
       });
       setAddress(email);
       setMessage(response.message);

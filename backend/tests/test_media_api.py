@@ -7,7 +7,9 @@ database fails (ADR-0012, point 5).
 """
 
 import asyncio
+import errno
 import hashlib
+import os
 import shutil
 import stat
 from collections.abc import AsyncIterator, Callable
@@ -646,8 +648,10 @@ async def test_a_storage_failure_leaves_no_row(media_app: MediaApp) -> None:
 
     assert response.status_code == 503
     assert error(response) == {
-        "code": "service_unavailable",
-        "message": "The service is temporarily unavailable. Please try again later.",
+        "code": "storage_unavailable",
+        "message": (
+            "File storage is unavailable right now, so nothing was changed. Please try again later."
+        ),
         "details": None,
     }
     assert str(media_app.root) not in response.text
@@ -738,6 +742,40 @@ async def test_cleanup_leaves_recent_objects_and_objects_with_rows(media_app: Me
     assert later.orphans_removed == 1
     assert len(media_app.stored_files()) == 1
     assert len(rows()) == 1
+
+
+async def test_uploads_work_on_storage_without_hard_links(
+    media_app: MediaApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Azure Files over SMB: linkat fails with ENOTSUP; the upload still stores the whole file."""
+
+    def unsupported(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    image = ms.png()
+    response = await upload(media_app.alice, image)
+    assert response.status_code == 201, response.text
+    assert len(rows()) == 1
+    (stored,) = media_app.stored_files()
+    assert stored.stat().st_size > 0
+    assert list((media_app.root / ".tmp").iterdir()) == []
+
+
+async def test_an_empty_claim_left_by_a_killed_write_is_never_listed_and_is_cleaned_up(
+    media_app: MediaApp,
+) -> None:
+    """A process killed between claiming a key and renaming the data over it leaves an empty
+    file under a key that no row points to: invisible to users, removed by the clean-up."""
+    claim = media_app.root / "workspaces" / media_app.alice.workspace_id / "media"
+    claim = claim / "0192f0c1-0000-7000-8000-0000000000ee" / "original.png"
+    claim.parent.mkdir(mode=0o700, parents=True)
+    claim.touch(mode=0o600)
+
+    listed = await media_app.alice.client.get(MEDIA)
+    assert listed.status_code == 200 and listed.json()["items"] == []
+    assert (await _cleanup(media_app)).orphans_removed == 1
+    assert not claim.exists()
 
 
 async def _cleanup(media_app: MediaApp) -> Any:

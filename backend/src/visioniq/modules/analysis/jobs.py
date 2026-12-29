@@ -10,7 +10,7 @@ from sqlalchemy.orm import undefer
 
 from visioniq.api.deps import DbSessionDep as DB
 from visioniq.api.deps import ResourcesDep, SettingsDep
-from visioniq.core.errors import AppError
+from visioniq.core.errors import AppError, ModelUnavailableError
 from visioniq.core.limits import (
     InferencePausedError,
     check_job_capacity,
@@ -225,7 +225,7 @@ async def enqueue(
         ):
             raise ModelOfflineError
     if not available(key) or (data.compare and not available(data.compare)):
-        raise HTTPException(409, "Checkpoint missing or invalid. Check Model Lab.")
+        raise ModelUnavailableError()
 
     wid = scope.workspace_id
     await db.scalar(select(Workspace.id).where(Workspace.id == wid).with_for_update())
