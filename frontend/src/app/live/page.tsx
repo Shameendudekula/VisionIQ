@@ -315,7 +315,7 @@ function Camera() {
         <span className="studio-model">{matching ? "ResNet-50" : "Faster R-CNN"}</span>
       </div>
       <div className="columns">
-        <label>Camera<select disabled={active} className="input" value={device} onChange={e => select(e.target.value)}>
+        <label>Camera<select disabled={active} className="input" id="live-camera" name="camera" value={device} onChange={e => select(e.target.value)}>
           <option value="">Default</option>
           {cameras.map(d => <option key={d.deviceId} value={d.deviceId}>{d.label}</option>)}
         </select>
@@ -323,6 +323,8 @@ function Camera() {
         {mode === "detect" && <label>Minimum detection score · {value.toFixed(2)}
           <input
             className="input"
+            id="live-min-score"
+            name="min_score"
             type="range"
             min={tracking ? .05 : 0}
             max={tracking ? .95 : 1}
@@ -332,15 +334,15 @@ function Camera() {
         </label>}
       </div>
       {matching ? <>
-        <label className="row"><input type="checkbox" checked={closeUp} disabled={active}
+        <label className="row"><input type="checkbox" id="live-close-up" name="close_up" checked={closeUp} disabled={active}
           onChange={event => setCloseUp(event.target.checked)} />Use a tighter center crop (75%)</label>
         <p>Leave some space around the item. If the named check is uncertain, try examples.
           Stopping clears your examples.</p>
       </> : <>
         <div className="studio-options">
-          <label className="row"><input type="checkbox" disabled={active} checked={steady}
+          <label className="row"><input type="checkbox" id="live-steady" name="require_consecutive" disabled={active} checked={steady}
             onChange={e => stabilize(e.target.checked)} />Require two consecutive detections</label>
-          {!trained && <label className="row"><input type="checkbox" disabled={active} checked={tracking} onChange={e => {
+          {!trained && <label className="row"><input type="checkbox" id="live-tracking" name="track_objects" disabled={active} checked={tracking} onChange={e => {
             track(e.target.checked);
             if (e.target.checked) set(threshold.current = Math.min(.95, Math.max(.05, value)));
           }} />Track objects across frames</label>}

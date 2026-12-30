@@ -354,6 +354,9 @@ test("responsive navigation and console", async ({ page }) => {
       issues.push(new URL(response.url()).pathname);
   });
   await account(page);
+  const runtime = await page.request.get(api + "/runtime");
+  expect(runtime.ok()).toBe(true);
+  expect(await runtime.json()).toMatchObject({ paused: false, allowance_used: false });
   await page.setViewportSize({width:390,height:900});
   const menu = page.getByRole("button", {name: "Workspace menu"});
   await expect(menu).toHaveAttribute("aria-expanded", "false");
@@ -369,6 +372,9 @@ test("responsive navigation and console", async ({ page }) => {
       await page.goto(path);
       await expect(page.locator("main h1")).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
+      await expect(page.locator(
+        'input:not([id]):not([name]), select:not([id]):not([name]), textarea:not([id]):not([name])'
+      ), path).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(width);
       if (path === "/images" || path === "/")
         await page.screenshot({

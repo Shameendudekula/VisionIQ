@@ -39,9 +39,9 @@ function History() {
   return <div className="stack">
     <h1 className="page-title">Analysis jobs</h1>
     <div className="columns">
-      <label>Search by ID, task or model<input className="input" value={q} onChange={e => { page(0); query(e.target.value); }} />
+      <label>Search by ID, task or model<input className="input" id="jobs-search" name="q" autoComplete="off" value={q} onChange={e => { page(0); query(e.target.value); }} />
       </label>
-      <label>Status<select className="input" value={state} onChange={e => { page(0); filter(e.target.value); }}>
+      <label>Status<select className="input" id="jobs-status" name="status" value={state} onChange={e => { page(0); filter(e.target.value); }}>
         <option value="">All statuses</option>
         {["pending", "running", "completed", "cancelled", "failed"].map(x => <option key={x}>{x}</option>)}
       </select>

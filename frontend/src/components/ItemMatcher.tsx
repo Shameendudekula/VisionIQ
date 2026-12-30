@@ -47,7 +47,7 @@ export default function ItemMatcher({crop}: {crop: Crop}) {
       ready ? "No clear match" : "Identify a single item"}</h2>
     {confirmed && <p>Visual similarity {confirmed.similarity.toFixed(3)} · This score measures resemblance, not certainty.</p>}
     <div className="row">
-      <label>Item name<input className="input" value={name}
+      <label>Item name<input className="input" id="live-item-name" name="item_name" value={name}
         onChange={e => { setName(e.target.value); explain(""); }}
         placeholder="Sunscreen or headset" maxLength={60} autoComplete="off" /></label>
       <button className="btn btn-secondary" onClick={() => add("")}>Save background or negative</button>

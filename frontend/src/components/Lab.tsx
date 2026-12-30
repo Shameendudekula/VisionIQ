@@ -3,7 +3,7 @@ import { CloudUpload, SlidersHorizontal, FolderOpen } from "lucide-react";
 import Archive from "./Archive";
 import Profiles from "./Profiles";
 import PrivateImage from "./PrivateImage";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, API, upload as send } from "@/lib/api";
@@ -24,6 +24,7 @@ type Props = {
 };
 function Calibration({method,apply}:{method:string;apply:(threshold:number)=>void}) {
   const [runs,setRuns]=useState<Job[]>([]),[message,report]=useState("");
+  const uid=useId();
   async function load(){
     try{
       const data=await api<Job[]>("/jobs?status=completed&limit_rows=50&q="+encodeURIComponent(method));
@@ -43,7 +44,7 @@ function Calibration({method,apply}:{method:string;apply:(threshold:number)=>voi
     <summary>Calibrate with previous normal images</summary>
     <button type="button" className="btn btn-secondary" onClick={load}>Load reference results</button>
     <p aria-live="polite">{message}</p>
-    {runs.map(j=><label key={j.id} className="row"><input data-normal type="checkbox" value={j.id}/>
+    {runs.map(j=><label key={j.id} className="row"><input id={uid+"normal-"+j.id} data-normal type="checkbox" value={j.id}/>
       <span>{new Date(j.created_at).toLocaleString()}</span>
       <Link href={"/jobs/"+j.id} target="_blank" rel="noopener noreferrer">Inspect {j.id.slice(-8)}</Link>
     </label>)}
@@ -51,6 +52,7 @@ function Calibration({method,apply}:{method:string;apply:(threshold:number)=>voi
   </details>;
 }
 function Controls({ area }: Props) {
+  const uid = useId();
   const video = area === "video",
     comparison = area === "models",
     bench = area === "performance",
@@ -218,12 +220,14 @@ function Controls({ area }: Props) {
           <input
             aria-label="Source file"
             className="input"
+            id={uid + "source"}
+            name="source_file"
             type="file"
             accept={video ? "video/mp4,video/quicktime,video/webm" : "image/jpeg,image/png,image/webp"}
             onChange={e => { accept(e.target.files?.[0]); e.target.value = ""; }} />
         </label>
         {video && <>
-          <label>Samples per second<select className="input" value={fps} onChange={e => rate(+e.target.value)}>
+          <label>Samples per second<select className="input" id={uid + "fps"} name="samples_per_second" value={fps} onChange={e => rate(+e.target.value)}>
             {[.5, 1, 2, 4, 8].map(x => <option key={x}>{x}</option>)}
           </select>
           </label>
@@ -236,7 +240,7 @@ function Controls({ area }: Props) {
           <button className="btn btn-secondary" disabled={!!busy} onClick={() => accept()}>Discard selection</button>
         </>}
         {!file && selected && <>
-          <label>Saved input<select className="input" onChange={e => select(e.target.value)} value={selected.id}>
+          <label>Saved input<select className="input" id={uid + "saved"} name="saved_input" onChange={e => select(e.target.value)} value={selected.id}>
             {media.map(m => <option key={m.id} value={m.id}>#{m.id} · {m.filename}</option>)}
           </select>
           </label>
@@ -252,25 +256,28 @@ function Controls({ area }: Props) {
           {library.length === 25 && <button onClick={() => changePage(offset + 25)}>Next</button>}
         </div>
       </section>
+      {/* Submitted with Object.fromEntries(new FormData(form)) to an API that refuses unknown
+          fields: only fields meant to be sent have a name; the others (and the calibration and
+          profile fields rendered inside) are identified by id only. */}
       <form className="panel stack" onSubmit={run}>
         <h2 className="lab-heading"><SlidersHorizontal size={19} aria-hidden="true" />Run configuration</h2>
-        {!experiment && <label>Task<select className="input" value={task} onChange={e => { choose(e.target.value); pick(""); }}>
+        {!experiment && <label>Task<select className="input" id={uid + "task"} value={task} onChange={e => { choose(e.target.value); pick(""); }}>
           {labs[area].map(t => <option key={t}>{t}</option>)}
         </select>
         </label>}
-        <label>Model or method<select className="input" value={model?.id || ""} onChange={e => { pick(e.target.value); other(""); }}>
+        <label>Model or method<select className="input" id={uid + "model"} value={model?.id || ""} onChange={e => { pick(e.target.value); other(""); }}>
           {choices.map(m => <option key={m.id} value={m.id}>{m.id}{m.available ? "" : " · unavailable"}</option>)}
         </select>
         </label>
         {model && !model.available && (starting
           ? <p role="status">{starting}</p>
           : <p role="alert">Check the inference worker, runtime and model cache in Model Lab.</p>)}
-        {experiment && alternatives.length > 0 && <label>Compare with<select className="input" value={compare || ""} onChange={e => other(e.target.value)}>
+        {experiment && alternatives.length > 0 && <label>Compare with<select className="input" id={uid + "compare"} value={compare || ""} onChange={e => other(e.target.value)}>
           {bench && <option value="">Single run</option>}
           {alternatives.map(m => <option key={m.id}>{m.id}</option>)}
         </select>
         </label>}
-        {model?.task === "classification" && <label>Top K<input className="input" required name="top_k" type="number" defaultValue={5} min={1} max={20} />
+        {model?.task === "classification" && <label>Top K<input className="input" id={uid + "top-k"} required name="top_k" type="number" defaultValue={5} min={1} max={20} />
         </label>}
         {model?.task === "segmentation" && <p>Classical segmentation · RGB k-means groups similar pixels by colour. Cluster labels show mean RGB values. These regions carry no object semantics.</p>}
         {model?.task === "anomaly" && <Calibration key={"calibration-"+model.id} method={model.id} apply={confidence}/>}
@@ -278,6 +285,7 @@ function Controls({ area }: Props) {
         {(model?.task === "detection" || model?.task === "anomaly") && <label>Threshold · {threshold.toFixed(2)}
           <input
             className="input"
+            id={uid + "threshold"}
             type="range"
             min={0}
             max={1}
@@ -287,10 +295,11 @@ function Controls({ area }: Props) {
         </label>}
         {task==="anomaly" && model && <Profiles key={"profiles-"+model.id} media={media} selected={file ? undefined : selected} method={model.id} threshold={threshold}/>}
         {experiment && <>
-          <label>Warm-up runs<input className="input" name="warmup" type="number" min={1} max={5} defaultValue={1} required />
+          <label>Warm-up runs<input className="input" id={uid + "warmup"} name="warmup" type="number" min={1} max={5} defaultValue={1} required />
           </label>
           <label>Measured iterations<input
             className="input"
+            id={uid + "iterations"}
             type="number"
             name="iterations"
             min={1}

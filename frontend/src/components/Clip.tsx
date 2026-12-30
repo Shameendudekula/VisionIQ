@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Job, Detection } from "@/lib/types";
 import { API } from "@/lib/api";
 async function draw(canvas: HTMLCanvasElement, job: Job, index: number, filter: string, signal: AbortSignal) {
@@ -43,6 +43,7 @@ export default function Clip({ job, filter, index }: {
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(0);
+  const uid = useId();
   const [position, move] = useState(50);
   const line = width * position / 100;
   let left = 0, right = 0;
@@ -112,7 +113,7 @@ export default function Clip({ job, filter, index }: {
       {job.task==="tracking" && <span aria-hidden style={{position:"absolute",top:0,bottom:0,left:position+"%",borderLeft:"2px dashed #ffcd52",pointerEvents:"none"}} />}
     </div>
     {job.task==="tracking" && width>0 && <>
-      <label>Counting line · {position}%<input className="input" type="range" min={1} max={99} value={position} onChange={e=>move(+e.target.value)}/></label>
+      <label>Counting line · {position}%<input className="input" id={uid + "line"} name="counting_line" type="range" min={1} max={99} value={position} onChange={e=>move(+e.target.value)}/></label>
       <p>Crossings across the clip · {left} left · {right} right</p>
       <p>Each ID links detections across frames. Counts use consecutive observed centres. Occlusion, sparse sampling or ID switches can change the count. The line appears only in this preview.</p>
     </>}
