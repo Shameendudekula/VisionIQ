@@ -1,0 +1,8 @@
+# Use only after both offline copies have been verified.
+volumes:
+  media:
+    external: true
+    name: visioniq_release_media_uid10001
+  models:
+    external: true
+    name: visioniq_release_models_uid10001

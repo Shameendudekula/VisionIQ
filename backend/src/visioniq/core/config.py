@@ -29,6 +29,7 @@ the ``get_*_settings()`` loaders turn a :class:`~pydantic.ValidationError` into 
 """
 
 import ipaddress
+import os
 from dataclasses import dataclass
 from datetime import timedelta
 from email.utils import parseaddr
@@ -442,6 +443,26 @@ class Settings(BaseSettings):
     direct_upload_enabled: bool = False
     direct_upload_ticket_ttl_s: int = Field(default=120, ge=10, le=900)
 
+    @field_validator("redis_url", "broker_url")
+    @classmethod
+    def _redis_transport(cls, url: RedisDsn | None) -> RedisDsn | None:
+        # Redis-py and Kombu interpret query parameters differently. Only accept
+        # the shared secure options and canonicalize them for both parsers.
+        if url is None:
+            return None
+        required = {"ssl_cert_reqs": "required", "ssl_check_hostname": "true"}
+        if url.fragment or ";" in str(url):
+            raise ValueError("use one Redis URL without fragments or broker lists")
+        if url.scheme == "redis":
+            if url.query:
+                raise ValueError("use a plain Redis URL without query overrides")
+            return url
+        if any(required.get(k) != v.lower() for k, v in url.query_params()):
+            raise ValueError("Redis TLS requires trusted certificates and hostname verification")
+        return RedisDsn(
+            str(url).split("?", 1)[0] + "?ssl_cert_reqs=required&ssl_check_hostname=true"
+        )
+
     @field_validator("edge_proxy_secret", "invite_secret")
     @classmethod
     def _edge_secret_length(cls, value: SecretStr | None) -> SecretStr | None:
@@ -587,6 +608,16 @@ class Settings(BaseSettings):
     def _shared_production_problems(self) -> list[str]:
         """Rules for every process that connects to the database with this configuration."""
         problems: list[str] = []
+        for name, url in (("REDIS_URL", self.redis_url), ("BROKER_URL", self.broker_url)):
+            if (
+                url
+                and url.scheme != "rediss"
+                and (
+                    self.ml_on_demand
+                    or url.host not in {"localhost", "127.0.0.1", "[::1]", "redis"}
+                )
+            ):
+                problems.append(f"VISIONIQ_{name} requires rediss:// for hosted Redis")
         if self.database_echo:
             problems.append(
                 "VISIONIQ_DATABASE_ECHO must be false in production (it logs query data)"
@@ -643,6 +674,12 @@ class Settings(BaseSettings):
 
     @property
     def celery_broker_url(self) -> str:
+        # Celery otherwise gives these precedence over the validated broker.
+        if any(
+            os.getenv(key)
+            for key in ("CELERY_BROKER_URL", "CELERY_BROKER_READ_URL", "CELERY_BROKER_WRITE_URL")
+        ):
+            raise ValueError("use VISIONIQ_BROKER_URL instead of Celery broker overrides")
         return str(self.broker_url or self.redis_url)
 
 

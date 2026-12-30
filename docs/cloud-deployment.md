@@ -2,9 +2,9 @@
 
 This guide deploys the full VisionIQ application, not the [Streamlit demo](public-demo.md), on low-cost managed services that scale to zero when nobody is using it. It is a **student-credit-supported deployment**, not free hosting: Azure charges are paid from the Azure for Students credit, and nothing here is guaranteed to stay free.
 
-Local Docker Compose ([deployment guide](deployment.md)) is unchanged. Every cloud behaviour described below is off by default and is enabled only by the settings in `deploy/azure/main.bicep` and the Vercel build variables.
+For existing local data, read [Existing Docker volumes](../README.md#existing-docker-volumes) before rebuilding. Every cloud behaviour described below is off by default and is enabled only by the settings in `deploy/azure/main.bicep` and the Vercel build variables.
 
-> **Status:** prepared and validated locally only. Nothing has been provisioned, published or deployed. The decisions still open are listed in [Before you deploy](#before-you-deploy).
+> **Status:** the hosted stack exists with inference paused. The non-root images and updated template have only been tested locally. The decisions still open are listed in [Before you deploy](#before-you-deploy).
 
 ## Architecture
 
@@ -43,7 +43,7 @@ flowchart LR
 
 ### What changed in the application, and why
 
-All of it is backwards compatible: with default settings the local stack behaves exactly as before.
+Before rebuilding a local stack created as root, follow the [storage transition](../README.md#existing-docker-volumes). Fresh volumes use the application UID.
 
 - **Every camera mode runs over the WebSocket** in the cloud build (`NEXT_PUBLIC_LIVE_TRANSPORT=websocket`). Detection, personal-item matching and the experimental trained classifier were previously sent one HTTP request per frame; they now run in the same ticketed WebSocket session as tracking, through the channel worker, with the same model calls (`detect_frame`, `describe_crop`, `detect_trained`) and the same frame preparation (JPEG only, at most 640×480 pixels and 1,280 on a side, re-encoded at quality 88). Results are identical to the HTTP path; the tests compare them row for row and the embeddings bit for bit. Named targets, sunscreen matching and the classifier's vote are computed in the browser from these results, as before. The session reconnects after a transient failure (worker lost, timeout, idle) up to three times with back-off, keeps one frame in flight (backpressure), drops replies that do not match the frame in flight (ordering), and stops cleanly when the page is left (cancellation). The HTTP endpoint stays for local Compose and is switched off in the cloud (`VISIONIQ_LIVE_HTTP_ENABLED=false`).
 - **Deployment safeguards** ([below](#safeguards)) bound what the deployment can be made to spend, and refuse work with a clear message when a limit is reached.
@@ -63,12 +63,12 @@ Open items that need your decision or a check only a real account can give:
 2. **Native AMD64 verification.** Container Apps runs `linux/amd64`. The AMD64 lock (`backend/requirements-linux-amd64.lock`) resolves and installs with hash checking, but has not run natively. `.github/workflows/amd64-verify.yml` does that on a GitHub-hosted x86_64 runner (manual trigger only). It needs your permission to push.
 3. **PyTorch 2.10 or later.** 2.9.1 is installed (a patch upgrade). The remaining advisories are not reachable in this deployment ([SECURITY.md](../SECURITY.md)); 2.10+ is recommended but is a minor framework upgrade that needs your approval.
 4. **Free grant for student subscriptions.** Whether Azure for Students receives the Container Apps monthly free grant is not documented. Plan with the conservative figures (no grant).
-5. **Budgets on the student offer.** Confirm in the portal that Cost Management budgets can be created on this subscription before relying on the alerts.
+5. **Budgets on the student offer.** Check the existing subscription budget, currency, recipients and forecast alerts before changing its amount.
 6. **Spending limit.** Confirm in the portal (Subscriptions → your subscription → Overview) that the spending limit is **On**. Never choose "Upgrade" or "Remove spending limit".
 
 ## Setup
 
-Run these yourself; nothing in this repository runs them. Have the Azure CLI (`az`), a GitHub account with GHCR, and the Vercel, Neon and Upstash accounts ready. None needs a payment card for the plans used here.
+These instructions are for an approved release. Do not recreate existing services. Pushes can trigger CI and Vercel deployments. Have the Azure CLI (`az`), a GitHub account with GHCR, and the Vercel, Neon and Upstash accounts ready. None needs a payment card for the plans used here.
 
 ### 1. Accounts and data services
 
@@ -84,7 +84,7 @@ Container Apps Consumption runs `linux/amd64`. Build there, not on an ARM Mac (e
 - **From any amd64 machine** with Docker:
 
 ```sh
-OWNER=<github user, lowercase>; TAG=$(git rev-parse --short HEAD)
+OWNER=shameendudekula; TAG=$(git rev-parse --short=7 HEAD)
 docker build --platform linux/amd64 -t ghcr.io/$OWNER/visioniq-backend:$TAG backend
 docker build --platform linux/amd64 --build-arg INSTALL_ML=true -t ghcr.io/$OWNER/visioniq-ml:$TAG backend
 docker push ghcr.io/$OWNER/visioniq-backend:$TAG && docker push ghcr.io/$OWNER/visioniq-ml:$TAG
@@ -94,26 +94,28 @@ The backend Dockerfile picks the lock by architecture: `requirements-linux-amd64
 
 ### 3. Azure resources
 
-```sh
-az login && az account show --query "{name:name, offer:offerId}"   # the Azure for Students subscription
-az group create -n visioniq -l austriaeast
-mkdir -p ~/.config/visioniq && chmod 700 ~/.config/visioniq && umask 077
-python3 -c "import secrets; print(secrets.token_urlsafe(48))" > ~/.config/visioniq/edge-secret
-python3 -c "import secrets; print(secrets.token_urlsafe(48))" > ~/.config/visioniq/app-key
-```
+For an existing deployment, preserve the current secrets. A first installation needs a private ARM parameters file outside the repository containing the fields listed in `deploy/azure/prepare_release.py`. Use a 0700 directory and 0600 permissions on the source file. Do not generate new signing keys over an existing installation.
 
-Create a parameters file **outside the repository** (for example `~/.config/visioniq/azure.parameters.json`, mode 600) with `backendImage`, `mlImage`, `webOrigin` (your Vercel production URL), `redisHost`, `smtpUsername`, `emailFrom` and the eight secure values (`databaseUrl` = pooled, `databaseDirectUrl` = direct, `redisUrl`, `redisPassword`, `secretKey`, `edgeSecret`, `smtpPassword`, `inviteSecret`). The safeguard parameters have conservative defaults ([Safeguards](#safeguards)); override them here if needed. Then:
+After release approval, verify both GHCR digests against the reviewed native AMD64 builds and run the offline image tests. The template constructs only immutable image references. Earlier files containing `backendImage` and `mlImage` are incompatible by design. The helper requires separate SHA-256 values without prefixes, rejects the known pre-hardening pairs and unexpected overrides, and writes a new private file. It cannot attest to the provenance of another digest. Do not hand-edit or reuse stale release files.
 
 ```sh
-P=$HOME/.config/visioniq/azure.parameters.json
-az deployment group what-if -g visioniq -f deploy/azure/main.bicep -p @$P
-az deployment group create  -g visioniq -f deploy/azure/main.bicep -p @$P --query properties.outputs
-az containerapp job start -g visioniq -n visioniq-migrate
-az containerapp job start -g visioniq -n visioniq-models
-az containerapp job execution list -g visioniq -n visioniq-models -o table   # wait for Succeeded
+umask 077
+P="$HOME/.config/visioniq/release-$(git rev-parse --short HEAD).json"
+python3 deploy/azure/prepare_release.py "$HOME/.config/visioniq/azure.parameters.json" "$P" "${BACKEND_DIGEST:?reviewed digest}" "${ML_DIGEST:?reviewed digest}"
 ```
 
-The `models` job downloads both checkpoints from download.pytorch.org into the private `models` share and verifies their SHA-256 values. The optional experimental classifier data is built locally as in the [classifier guide](experimental-classifier.md) and uploaded privately with `az storage file upload --share-name models --path generated-regions-v1.data --source <file> --account-name <storageAccount output>`. It is a derived artefact and must never be published.
+Only after confirming credits, subscription and explicit authorization, review the resource changes privately. Do not proceed on unexpected deletions, secret changes, limit changes or mismatched digests. This release adds no schema migration.
+
+```sh
+az deployment group what-if -g visioniq -f deploy/azure/main.bicep -p "@$P" --result-format ResourceIdOnly
+az deployment group create -g visioniq -f deploy/azure/main.bicep -p "@$P" --output none
+```
+
+Keep `inferencePaused=true` through preparation. Only after hosted use is cleared and transfer approved, stage the verified files listed in `.github/checkpoints.sha256` under `hub/checkpoints/` and the private `generated-regions-v1.data` at the models share root. Use an empty, access-controlled destination, preserve existing files, and verify hashes after transfer. The reference bank is bound to the detector and its label order. An independently regenerated bank requires a new reviewed `regionBankSha256`.
+
+The manual models job now defaults to offline verification with a read-only mount. It hashes all three files and fits the classifier to validate the rows. A separate `downloadCheckpoints=true` deployment selects the old two-checkpoint downloader and writable mount. It requires explicit approval and does not create the bank. Return to verification mode before acceptance. Never publish the artifacts.
+
+The backend runs as 10001:10001. [Azure Files mount options](https://learn.microsoft.com/en-us/azure/container-apps/storage-mounts) map the owner and restrict access. Test private media writes, rename, range reads and deletion with a new fixture. Check that the runtime cannot write models. Compare both loaders on actual SMB, with the same samples and CPU limits, before opening inference. If mapping fails, test `VISIONIQ_MODEL_MMAP=0` under the full memory load before adopting it.
 
 ### 4. Vercel
 
@@ -134,16 +136,18 @@ Only `NEXT_PUBLIC_*` values reach the browser; the edge secret is used by the ro
 
 ### 5. Budget alerts
 
+The proposed INR 500 subscription budget sends INR 100, 300 and 500 actual alerts and an INR 500 forecast alert. Only apply after confirming the billing currency and approval. Preserve the existing start date on update.
+
 ```sh
 az deployment sub create -l austriaeast -f deploy/azure/budget.bicep \
-  -p contactEmail=<your address> startDate=$(date -u +%Y-%m-01T00:00:00Z)
+  -p amount=500 contactEmail="${ALERT_EMAIL:?Set recipient}" startDate="${BUDGET_START:?Use the existing UTC start date}"
 ```
 
-This creates email alerts when actual spend reaches $1, $3 and $5 and when the month is forecast to reach $5. **A budget never stops anything.** The hard stops are the student spending limit and the [safeguards](#safeguards).
+This creates actual alerts at 20%, 60% and 100% and a forecast alert at 100%. Verify the subscription billing currency before supplying an amount. Budget alerts do not stop usage. Keep the student spending limit enabled. Application safeguards only bound selected workloads.
 
 ### 6. Hosted acceptance checklist
 
-Run on a Vercel preview deployment first, then on production. Record each result; do not call the deployment verified until every line has passed on the real services.
+Use isolated staging first. Never point a preview at live data by default. Record each result with UTC time, revision and synthetic fixture ID. Resume from existing evidence. Close browser tabs before scale-down checks and use one management-plane snapshot after 15 minutes instead of polling HTTP.
 
 **Platform**
 - [ ] `az containerapp show -g visioniq -n visioniq-ml --query properties.template.containers[0].image` names the amd64 image; the `models` job log shows both SHA-256 values verified.
@@ -152,7 +156,7 @@ Run on a Vercel preview deployment first, then on production. Record each result
 - [ ] The relay log shows `LISTEN` connected (no `listen_failed`), and a submitted job starts within seconds once the runtime is up, not after the 30 s sweep.
 
 **Features** (start with the ML app at zero; the first action shows "Starting the inference service…")
-- [ ] Register, receive the email from the dedicated account, verify, log in, log out, reset the password.
+- [ ] Use existing test accounts first. Check pending invites and the test inbox before sending anything. Reuse an existing valid verification link. Only request one new invitation or reset when missing and authorized. Confirm sign-in, session revocation and logout. Never log links or tokens.
 - [ ] Image: detection, classification, segmentation, anomaly (with a contrast profile), comparison and benchmark jobs complete, results download.
 - [ ] Video: upload a 60 MB video (direct upload), run detection and tracking, download results.
 - [ ] Model Lab and history pages list the jobs; deleting media deletes its results.
@@ -166,7 +170,7 @@ Run on a Vercel preview deployment first, then on production. Record each result
 - [ ] Media URLs without the session return 401/404.
 
 **Limits**
-- [ ] Set `liveMaxSessionsTotal=1` on a preview: a second camera session gets the capacity message.
+- [ ] Preserve the deployed session limit. Exercise rejection locally before any approved concurrent staging test.
 - [ ] Run the quick pause: new jobs get the pause message, the ML app goes to 0 replicas and stays there; undo it.
 - [ ] After the first week, compare the Container Apps metrics (replica count, memory of `visioniq-ml`) and the Upstash command count with the estimates below.
 
@@ -188,7 +192,7 @@ All are environment settings, off in local Compose, set by `main.bicep` paramete
 | `emailDispatchLimit` | `150/86400` | SMTP attempts across the deployment, per rolling 24 h, **retries included** (each email can take up to six attempts, so the request limit above does not bound them). Counted by the notifier in the database under an advisory lock, so the long-running notifier and the sweep job's notifier share it. Attempts are counted conservatively (every claim, including ones released before sending). At the cap, due emails wait; one that is still waiting when its registration expires (24 h) is cancelled. | Nothing for the user (the request was already accepted); the notifier logs `outbox_dispatch_cap_reached` once. |
 | `registrationInviteOnly` (+ `inviteSecret`) | true | Registration needs an invitation for that address ([Invitations](#invitations)). | 403 `invitation_required` / `invitation_invalid` / `invitation_expired` |
 | Upload size | 64 MB | Fixed in the application. | 413 |
-| `inferencePaused` | false | Pause switch, below. | "Inference is paused on this deployment…" |
+| `inferencePaused` | true | Pause switch, below. | "Inference is paused on this deployment…" |
 
 The per-user and per-workspace limits of the application (active jobs per workspace, camera sessions per user, login and registration limits) still apply.
 
@@ -223,12 +227,7 @@ Azure Files over SMB does not support hard links ([Microsoft](https://learn.micr
   az deployment group create -g visioniq -f deploy/azure/main.bicep -p @$P -p inferencePaused=true
   ```
   New jobs, fits and camera sessions are refused with the pause message, nothing wakes the runtime, and jobs already queued wait (they are not lost). A running analysis finishes, because the runtime gets SIGTERM and up to 540 s. Resume with `inferencePaused=false`.
-- **Quick pause without a template deployment** (a new revision of each app within a minute or two):
-  ```sh
-  for a in visioniq-api visioniq-ml; do az containerapp update -g visioniq -n $a --set-env-vars VISIONIQ_INFERENCE_PAUSED=true; done
-  az containerapp job update -g visioniq -n visioniq-sweep --set-env-vars VISIONIQ_INFERENCE_PAUSED=true
-  ```
-  The running ML replica is replaced (a running analysis gets up to 540 s to finish). Make it permanent with the planned pause above, or the next template deployment reverts it.
+- Use the reviewed paused parameter file from step 3. Verify every sidecar and job after rollout. Single-container updates can leave inconsistent settings.
 - **Stop everything reachable from the internet**: `az containerapp ingress disable -g visioniq -n visioniq-api`. Nothing can wake either app, which also stops outside traffic keeping the API awake. Re-enable with `az containerapp ingress enable -g visioniq -n visioniq-api --type external --target-port 8000 --transport auto`.
 
 ## Measurements
@@ -344,8 +343,8 @@ Assumptions: a visit keeps the API app busy for 8 minutes (plus the 180 s cool-d
 
 | Limit reached | What happens | What to do |
 |---|---|---|
-| Azure credit used up, or the student year ends (27 December 2027) | With the spending limit on, Azure disables the subscription: the apps stop and nothing is charged to a card. How long stored data is kept afterwards is set by Microsoft's policy for the offer; export anything you need first. | Renew Azure for Students if eligible, or move. Do **not** upgrade to pay-as-you-go. |
-| Budget alert at $1 / $3 / $5 | Email only. Nothing stops. | Check Cost analysis; [pause inference](#pausing-inference-safely) or disable the API ingress. |
+| Azure credit used up, or the student year ends | With the spending limit on, Azure disables the subscription: the apps stop and nothing is charged to a card. How long stored data is kept afterwards is set by Microsoft's policy for the offer; export anything you need first. | Renew Azure for Students if eligible, or move. Do **not** upgrade to pay-as-you-go. |
+| Budget alert at 20% / 60% / 100% | Email only. Nothing stops. | Check Cost analysis; [pause inference](#pausing-inference-safely) or disable the API ingress. |
 | Inference time cap | Inference refused until the 1st (UTC); everything else works. | Nothing, or raise `mlMonthlyRuntimeBudgetSeconds` knowingly. |
 | Neon 100 CU-hours or 5 GB egress | The project's compute is suspended until next month; requests fail. Data is kept. | Wait for the new month; reduce the sweep schedule. |
 | Upstash 500K commands | Not documented for Free beyond "we may rate limit". Expect failed or slow Redis calls. | Check the console; the [budget](#redis-budget) keeps normal use well below the limit. |
@@ -364,28 +363,12 @@ Assumptions: a visit keeps the API app busy for 8 minutes (plus the 180 s cool-d
 **Backup:**
 - Database: Neon Free keeps a short restore window (check the plan page); for your own copy run `pg_dump "<direct URL with postgresql://>" -Fc -f visioniq-$(date +%F).dump` from your machine before every deployment and monthly.
 - Media: `az storage file download-batch --account-name <storageAccount> -s media -d ./media-backup`.
-- Checkpoints need no backup: the `models` job downloads and verifies them again.
+- Keep the approved artifact manifest and private originals available for restore. The default models job only verifies them.
 - Secrets: kept in your private parameters file and Vercel; keep an offline copy of `~/.config/visioniq`.
 
-**Updating a running deployment** (new image, no infrastructure change, no migration unless the release adds one):
+**Updating and rolling back**
 
-```sh
-# Immutable digests from the Publish images run (docker buildx imagetools inspect <image>:<tag>)
-B=ghcr.io/<owner>/visioniq-backend@sha256:<digest>
-M=ghcr.io/<owner>/visioniq-ml@sha256:<digest>
-az containerapp update -g visioniq -n visioniq-api --image $B   # every container of the app (api, relay, notifier) runs this image
-az containerapp update -g visioniq -n visioniq-ml --image $M
-for job in visioniq-migrate visioniq-sweep; do az containerapp job update -g visioniq -n $job --image $B; done
-az containerapp job update -g visioniq -n visioniq-models --image $M
-```
-
-Settings that `main.bicep` would set can be applied the same way, without redeploying the template: `az containerapp update ... --set-env-vars NAME=value` for plain values, and `az containerapp secret set -g visioniq -n visioniq-api --secrets name=value` followed by `--set-env-vars NAME=secretref:name` for secrets. Keep the parameters file in step, so a later template deployment does not undo them.
-
-**Rollback:**
-- Application: `az containerapp update -g visioniq -n visioniq-api --image ghcr.io/<owner>/visioniq-backend:<previous tag>` (and `visioniq-ml` with the ML image); Vercel → Deployments → Promote the previous deployment.
-- Settings: redeploy `main.bicep` with the previous parameters file.
-- Database: the only cloud-specific migration is `f3a1c9d2b7e4` (notification triggers). `alembic downgrade e86d0952b157` (run as a one-off job with the direct URL) removes it; the relay and notifier keep working by sweeping.
-- Everything: `az group delete -n visioniq` removes every Azure resource, including the media and model files; delete the Vercel project, the Neon project and the Upstash database; then `az consumption budget delete --budget-name visioniq-monthly`.
+Use the same reviewed template and a newly prepared release file for all containers and jobs. Retain the last approved hardened file and matching images privately. On failure apply the current paused release file first. Restore a known-good hardened pair only after checking that its configuration still meets the release requirements. If no such pair exists, keep inference paused and roll forward with a fix. Preserve database state, model and media shares and subscription protections. Restore a known-good Vercel deployment only when needed. Never roll back by deleting resources or restoring a pre-hardening tag.
 
 ## Security
 
@@ -394,7 +377,7 @@ Settings that `main.bicep` would set can be applied the same way, without redepl
 - **Upload tickets** work the same way: obtained through Vercel with the session and CSRF token, bound to the session and to one endpoint, valid for two minutes, redeemed once with `GETDEL`, and accepted only from the configured web origin. The upload is then validated exactly like any other (type, size, decoding, per-account limits).
 - **Edge attestation**: constant-time comparison; exactly one header value accepted; health probes, WebSockets and ticketed uploads are the only requests accepted without it. Production refuses to start with both `VISIONIQ_TRUSTED_PROXIES` and the edge secret, or with neither.
 - **Camera sessions are isolated** per user and session: each session has its own reply list, its own worker-side state, and per-user and deployment-wide slots that are released when it ends.
-- **Transport**: Upstash over TLS (`rediss://`), Neon with `sslmode=require`, SMTP with implicit TLS, HTTPS-only ingress (`allowInsecure: false`).
+- **Transport**: Upstash over TLS (`rediss://`) with trusted certificates and hostname checks for direct Redis and both Celery roles. Use a single URL with percent-encoded credentials and no query overrides. Leave CELERY_BROKER_URL, CELERY_BROKER_READ_URL and CELERY_BROKER_WRITE_URL unset. Verify the managed scaler separately, Neon with `sslmode=require`, SMTP with implicit TLS, HTTPS-only ingress (`allowInsecure: false`).
 - **Unchanged protections**: cookie flags, CSRF double-submit, CORS allow-list (the Vercel origin only), Origin checks on state-changing requests and WebSockets, upload validation, rate limits and workspace isolation. Dependency advisories and their status are in [SECURITY.md](../SECURITY.md).
 
 ## Licensing
@@ -404,7 +387,7 @@ Four separate questions, checked against the official sources on 27 and 28 Decem
 | What | Terms found | Consequence here |
 |---|---|---|
 | **Code** (torchvision, PyTorch) | BSD 3-Clause; the licence does not mention model weights. | Using and redistributing the code is permitted with the notice ([torchvision.md](torchvision.md)). |
-| **Weights** (`fasterrcnn_resnet50_fpn_v2` COCO_V1, `resnet50` IMAGENET1K_V2) | No separate weight licence. torchvision: weights "may have their own licenses or terms and conditions derived from the dataset used for training" and "it is your responsibility to determine whether you have permission to use the models for your use case." | No explicit permission and no explicit prohibition. The weights are **not redistributed**: the `models` job downloads them from download.pytorch.org into private storage. |
+| **Weights** (`fasterrcnn_resnet50_fpn_v2` COCO_V1, `resnet50` IMAGENET1K_V2) | No separate weight licence. torchvision: weights "may have their own licenses or terms and conditions derived from the dataset used for training" and "it is your responsibility to determine whether you have permission to use the models for your use case." | No explicit permission and no explicit prohibition. The weights are **not redistributed**: the default models job verifies private copies offline. |
 | **Datasets** | COCO: annotations under CC BY 4.0; "The COCO Consortium does not own the copyright of the images", which are subject to the Flickr Terms of Use. ImageNet (access agreement, as reproduced on the Hugging Face gated copy; the primary image-net.org page could not be retrieved): "Researcher shall use the Database only for non-commercial research and educational purposes." Neither text addresses models trained on the data. | The dataset terms bind people who use the data; whether they extend to a model trained on it is not stated. |
 | **Hosted inference** (serving results to the public) | Not addressed by any of the above. | **Unresolved.** |
 | **Derived classifier** (`generated-regions-v1.data`) | Features computed by the COCO-trained detector from locally generated drawings. | Treated like the weights: never committed or published; uploaded privately. |
@@ -422,7 +405,7 @@ An explicit weight licence is permission from the weights' publisher; it does no
 
 Options, for your decision (none is applied; the models are not replaced):
 
-1. **Access-limited demo** (recommended while unresolved): keep the deployment for portfolio reviewers only, for example by sharing the link privately and stating on the page that it is a non-commercial educational demonstration with third-party pretrained models.
+1. **Access-limited demo** while unresolved. Keep inference paused even for invited users. Access controls alone do not grant rights to host the models.
 2. **Public demo with attribution and notice**, accepting the residual uncertainty documented above.
 3. **Models with explicit weight licences**, after verifying their terms, as an added option alongside the current ones. This needs your approval and new verification; no model has been changed.
 4. **Ask for permission or legal advice** (PyTorch/torchvision maintainers, your university) before going public.
