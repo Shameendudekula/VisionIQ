@@ -1,5 +1,5 @@
 "use client";
-import {useEffect, useState} from "react";
+import {useEffect, useId, useState} from "react";
 import {useRouter} from "next/navigation";
 import CalibrationHistory from "./CalibrationHistory";
 import {api} from "@/lib/api";
@@ -11,6 +11,7 @@ export default function Profiles({media, selected, method, threshold}:{
   media:Media[]; selected?:Media; method:string; threshold:number
 }){
   const [profiles, list]=useState<Profile[]>([]);
+  const uid=useId(); // inside the Lab run form: ids only, no names (they would be submitted)
   const [edits,edit]=useState<Record<string,string>>({});
   const [name, rename]=useState("");
   const [ids, choose]=useState<string[]>([]);
@@ -47,14 +48,14 @@ export default function Profiles({media, selected, method, threshold}:{
     <summary>Saved contrast profiles</summary>
     <div className="stack">
       <p>Choose at least five distinct normal images. A worker measures the reference scores for {method} and sets a threshold above their 95th percentile.</p>
-      <label>Profile name<input className="input" maxLength={80} value={name} onChange={e=>rename(e.target.value)}/></label>
-      {media.map(m=><label key={m.id} className="row"><input type="checkbox" data-reference={m.id} checked={ids.includes(m.id)} onChange={e=>choose(e.target.checked?[...ids,m.id]:ids.filter(i=>i!==m.id))}/>{m.filename} · {m.id.slice(-8)}</label>)}
+      <label>Profile name<input className="input" id={uid+"name"} autoComplete="off" maxLength={80} value={name} onChange={e=>rename(e.target.value)}/></label>
+      {media.map(m=><label key={m.id} className="row"><input type="checkbox" id={uid+"ref-"+m.id} data-reference={m.id} checked={ids.includes(m.id)} onChange={e=>choose(e.target.checked?[...ids,m.id]:ids.filter(i=>i!==m.id))}/>{m.filename} · {m.id.slice(-8)}</label>)}
       <button type="button" className="btn" disabled={busy||!eligible||!name.trim()} onClick={()=>change("","POST",{name,model_key:method,media_ids:ids})}>Fit profile</button>
       {error && <p role="alert">{error}</p>}
       {profiles.map(p=><article key={p.id} className="panel stack" data-profile={p.id}>
         <strong>{p.name} · {p.status} · {p.image_count} references</strong>
         <p>Current version {p.version}</p>
-        <label>Rename profile<input className="input" maxLength={80}
+        <label>Rename profile<input className="input" id={uid+"rename-"+p.id} autoComplete="off" maxLength={80}
           value={edits[p.id]??p.name} onChange={e=>edit({...edits,[p.id]:e.target.value})}/></label>
         <button type="button" disabled={busy||!edits[p.id]?.trim()||edits[p.id]===p.name}
           onClick={()=>change("/"+p.id,"PATCH",{name:edits[p.id]})}>Save profile name</button>

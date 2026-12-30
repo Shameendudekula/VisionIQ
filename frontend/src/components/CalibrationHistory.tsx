@@ -1,5 +1,5 @@
 "use client";
-import {useState} from "react";
+import {useId, useState} from "react";
 import Link from "next/link";
 import {api, API} from "@/lib/api";
 
@@ -18,6 +18,7 @@ function measure(n:number|null){return n==null ? "—" : n.toFixed(4);}
 
 function Inspections({path,revision,runs}:{path:string;revision:Revision;runs:Inspection[]}){
   const [labels,set]=useState<Record<string,string>>({});
+  const uid=useId(); // inside the Lab run form: ids only, no names (they would be submitted)
   const [scores,show]=useState<Scores>();
   const [error,fail]=useState("");
   const labelled=Object.entries(labels).filter(([,label])=>label!=="");
@@ -39,7 +40,7 @@ function Inspections({path,revision,runs}:{path:string;revision:Revision;runs:In
         <span>{measure(run.score)} · {run.anomalous?"At or above":"Below"} {measure(run.threshold)}</span>}
       <a href={API+"/analyses/"+run.id+"/export"}>Export inspection</a>
       {run.score!=null && !revision.references.includes(run.media_id) && <label>Ground truth
-        <select className="input" value={labels[run.id]||""} onChange={e=>{
+        <select className="input" id={uid+"truth-"+run.id} value={labels[run.id]||""} onChange={e=>{
           set({...labels,[run.id]:e.target.value});show(undefined);fail("");
         }}>
           <option value="">Unlabelled</option><option value="normal">Normal</option>

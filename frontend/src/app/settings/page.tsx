@@ -44,11 +44,14 @@ function Preferences() {
         <h2>{user.email}</h2>
         <label>Display name<input
           className="input"
+          id="settings-display-name"
+          name="display_name"
+          autoComplete="name"
           value={user.display_name}
           maxLength={80}
           onChange={e => set({ ...user, display_name: e.target.value })} />
         </label>
-        <label>Theme<select className="input" value={user.theme} onChange={e => set({ ...user, theme: e.target.value })}>
+        <label>Theme<select className="input" id="settings-theme" name="theme" value={user.theme} onChange={e => set({ ...user, theme: e.target.value })}>
           <option>dark</option>
           <option>light</option>
         </select>
@@ -69,8 +72,10 @@ function Preferences() {
         className="panel stack"
         onSubmit={e => { e.preventDefault(); change("password", "POST", Object.fromEntries(new FormData(e.currentTarget))); }}>
         <h2>Change password</h2>
-        <label>Current password<input className="input" name="current_password" required type="password" /></label>
-        <label>New password<input className="input" type="password" name="new_password" minLength={15} maxLength={128} required />
+        {/* Tells password managers which account the passwords belong to; unnamed, so not sent. */}
+        {user && <input type="email" id="settings-password-username" autoComplete="username" value={user.email} readOnly hidden />}
+        <label>Current password<input className="input" id="settings-current-password" name="current_password" autoComplete="current-password" required type="password" /></label>
+        <label>New password<input className="input" type="password" id="settings-new-password" name="new_password" autoComplete="new-password" minLength={15} maxLength={128} required />
         </label>
         <button className="btn">Change password and sign out everywhere</button>
       </form>
@@ -82,7 +87,8 @@ function Preferences() {
         }}>
         <h2>Delete workspace</h2>
         <p>All media and results will be removed permanently.</p>
-        <label>Confirm password<input type="password" required className="input" name="password" /></label>
+        {user && <input type="email" id="settings-delete-username" autoComplete="username" value={user.email} readOnly hidden />}
+        <label>Confirm password<input type="password" required className="input" id="settings-delete-password" name="password" autoComplete="current-password" /></label>
         <button className="btn btn-secondary">Delete account</button>
       </form>
     </div>

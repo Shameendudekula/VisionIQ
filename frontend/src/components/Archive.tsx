@@ -1,10 +1,11 @@
 "use client";
-import {useEffect, useState} from "react";
+import {useEffect, useId, useState} from "react";
 import {API, api, upload} from "@/lib/api";
 
 type Clip = {id:string; display_name:string; content_type:string};
 export default function Archive({file, select}:{file?:File; select:(file:File)=>void}) {
   const [clips, list] = useState<Clip[]>([]);
+  const uid = useId();
   const [id, choose] = useState("");
   const [version, refresh] = useState(0);
   const [message, report] = useState("");
@@ -50,7 +51,7 @@ export default function Archive({file, select}:{file?:File; select:(file:File)=>
       {file && ["video/mp4","video/quicktime"].includes(file.type) &&
         <button type="button" className="btn" disabled={busy} onClick={()=>perform("store")}>Save original container</button>}
       {clip && <>
-        <label>Archived video<select className="input" value={clip.id} onChange={e=>choose(e.target.value)}>
+        <label>Archived video<select className="input" id={uid + "clip"} name="archived_video" value={clip.id} onChange={e=>choose(e.target.value)}>
           {clips.map(c=><option key={c.id} value={c.id}>{c.display_name}</option>)}
         </select></label>
         <video aria-label="Archived playback" controls crossOrigin="use-credentials" src={src} />

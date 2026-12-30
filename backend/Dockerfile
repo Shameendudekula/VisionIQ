@@ -35,4 +35,9 @@ COPY src ./src
 COPY alembic.ini ./
 COPY migrations ./migrations
 
+RUN groupadd --gid 10001 visioniq \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin visioniq \
+    && install -d -o 10001 -g 10001 -m 0750 /data/media /models /app/var
+USER 10001:10001
+
 CMD ["uvicorn", "visioniq.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

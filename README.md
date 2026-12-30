@@ -53,6 +53,22 @@ Docker Compose runs eleven long-running services: postgres, redis, api, worker, 
 - **Infrastructure:** Docker Compose, PostgreSQL 18, Redis 8, Mailpit for local mail
 - **Quality:** pytest, Ruff, mypy (strict), ESLint, `tsc`, Gitleaks, pre-commit
 
+## Existing Docker volumes
+
+Before rebuilding a stack that previously ran as root, stop writers and take a verified backup. The backend now uses UID/GID 10001. Existing root-owned private files with modes 0600 and 0700 will be inaccessible. Keep the original media and models volumes intact. Prepare offline copies in **new** volumes, map the copies to 10001:10001, verify file hashes and switch only those two mounts via a Compose override. Leave PostgreSQL and Redis unchanged. Keep using the override on subsequent starts. Never run the application as root to bypass this check. For SMTP deployments, check that UID 10001 can read the mounted password file without making it public. Fresh Docker-managed volumes inherit ownership from the image.
+
+For the local `visioniq_release` project, run the following only after verifying the backup and stopping writers. Use the same Docker context as the running release. The API image must have been built from this checkout.
+
+```sh
+docker compose -p visioniq_release -f docker-compose.yml -f docker-compose.dev.yml stop
+sh scripts/prepare_private_volumes.sh viq-qa-hardened-api
+docker compose -p visioniq_release -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.nonroot.yml config --volumes
+```
+
+The helper checks the original project labels and refuses mounted sources or existing destinations. It uses a network-isolated root process solely to copy and verify files, never to run the application. It creates `visioniq_release_media_uid10001` and `visioniq_release_models_uid10001`. Stop on any failure. A partial target must be set aside for review. Only after both copies pass, use the same three files with `up -d --build` for cutover. The override keeps the original PostgreSQL and Redis names. Keep writers offline until validation is complete. If copying fails before cutover, use the prior Compose configuration with `start` to resume the old containers.
+
+Run `sh scripts/check_container_permissions.sh API_IMAGE ML_IMAGE FRONTEND_IMAGE` on built images to check the unmounted defaults offline. Verify mounted storage separately.
+
 ## Installation
 
 Requirements: Docker Desktop (or Docker Engine) with Compose v2, Python 3, `curl` and `shasum`. The only verified platform is Apple Silicon running Linux ARM64 containers. On x86-64 the Python dependencies are not pinned by the lockfile.

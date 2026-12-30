@@ -21,11 +21,16 @@ param location string = 'austriaeast'
 @maxLength(12)
 param prefix string = 'visioniq'
 
-@description('Backend image without ML packages (API, relay, notifier, jobs). Public GHCR.')
-param backendImage string
+// Legacy parameter files containing backendImage/mlImage cannot supply this release.
+@description('Reviewed non-root AMD64 backend SHA-256, without prefix.')
+@minLength(64)
+@maxLength(64)
+param backendDigest string
 
-@description('Backend image built with INSTALL_ML=true (consolidated ML runtime). Public GHCR.')
-param mlImage string
+@description('Reviewed non-root AMD64 ML SHA-256, without prefix.')
+@minLength(64)
+@maxLength(64)
+param mlDigest string
 
 @description('The web app origin on Vercel, e.g. https://visioniq.vercel.app (no trailing slash).')
 param webOrigin string
@@ -52,7 +57,15 @@ param mlCpu string = '1.5'
 param mlMemory string = '3Gi'
 
 @description('Pause inference: refuse new jobs and live sessions and never start the ML runtime (docs/cloud-deployment.md#pausing-inference).')
-param inferencePaused bool = false
+param inferencePaused bool = true
+
+@description('Explicit opt-in for the manual checkpoint download job. Default verifies existing artifacts offline.')
+param downloadCheckpoints bool = false
+
+@description('Owner-approved generated-regions-v1.data SHA-256 for the offline preflight.')
+@minLength(64)
+@maxLength(64)
+param regionBankSha256 string = 'effc0250ad6f90defb80f37adf49cdf2ae3931c2d15c4f6d9c7f2a2264b1eb3b'
 
 @description('Deployment safeguards (docs/cloud-deployment.md#safeguards). Conservative demo defaults.')
 param maxActiveJobsTotal int = 6
@@ -106,6 +119,8 @@ param smtpPassword string
 @description('Signs registration invitations: at least 32 random characters, distinct from the other secrets. Rotating it withdraws unused invitations.')
 param inviteSecret string
 
+var backendImage = 'ghcr.io/shameendudekula/visioniq-backend@sha256:${backendDigest}'
+var mlImage = 'ghcr.io/shameendudekula/visioniq-ml@sha256:${mlDigest}'
 var tags = { app: 'visioniq', costProfile: 'scale-to-zero' }
 var suffix = uniqueString(resourceGroup().id)
 
@@ -260,8 +275,9 @@ var notifierEnv = [
   { name: 'VISIONIQ_SMTP_PASSWORD', secretRef: 'smtp-password' }
   { name: 'VISIONIQ_EMAIL_DISPATCH_LIMIT', value: emailDispatchLimit }
 ]
-var mediaVolume = { name: 'media', storageType: 'AzureFile', storageName: mediaStorage.name }
-var modelsVolume = { name: 'models', storageType: 'AzureFile', storageName: modelsReadOnly.name }
+var writableModelsVolume = { name: 'models', storageType: 'AzureFile', storageName: modelsWritable.name, mountOptions: 'uid=10001,gid=10001,file_mode=0600,dir_mode=0700' }
+var mediaVolume = { name: 'media', storageType: 'AzureFile', storageName: mediaStorage.name, mountOptions: 'uid=10001,gid=10001,file_mode=0600,dir_mode=0700' }
+var modelsVolume = { name: 'models', storageType: 'AzureFile', storageName: modelsReadOnly.name, mountOptions: 'uid=10001,gid=10001,file_mode=0400,dir_mode=0500' }
 
 // ── API app: API + outbox relay + notifier, HTTP-scaled 0..1 ─────────────────
 resource api 'Microsoft.App/containerApps@2025-01-01' = {
@@ -388,6 +404,7 @@ resource ml 'Microsoft.App/containerApps@2025-01-01' = {
                 host: redisHost
                 port: '6379'
                 enableTLS: 'true'
+                unsafeSsl: 'false'
                 databaseIndex: '0'
                 listName: 'visioniq:ml-wake'
                 listLength: '1'
@@ -488,14 +505,14 @@ resource fetchModels 'Microsoft.App/jobs@2025-01-01' = {
       replicaRetryLimit: 1
     }
     template: {
-      volumes: [{ name: 'models', storageType: 'AzureFile', storageName: modelsWritable.name }]
+      volumes: [downloadCheckpoints ? writableModelsVolume : modelsVolume]
       containers: [
         {
-          // Downloads the torchvision checkpoints from download.pytorch.org into the private
-          // share and verifies each SHA-256; an existing file with a wrong digest is an error.
           name: 'models'
           image: mlImage
-          command: ['python', '-m', 'visioniq.ml.download_models']
+          command: downloadCheckpoints
+            ? ['python', '-m', 'visioniq.ml.download_models']
+            : ['python', '-m', 'visioniq.ml.verify_deployment', regionBankSha256]
           resources: { cpu: json('0.5'), memory: '1Gi' }
           env: [{ name: 'VISIONIQ_MODEL_CACHE', value: '/models' }]
           volumeMounts: [{ volumeName: 'models', mountPath: '/models' }]

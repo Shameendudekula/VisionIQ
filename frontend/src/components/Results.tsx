@@ -1,7 +1,7 @@
 "use client";
 import Clip from "./Clip";
 import PrivateImage from "./PrivateImage";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Job, Result, Detection } from "@/lib/types";
 import { API } from "@/lib/api";
 function Predictions({ result }: {
@@ -92,6 +92,7 @@ export default function Results({ job }: {
   job: Job;
 }) {
   const [filter, set] = useState(""), [opacity, fade] = useState(.6), [index, seek] = useState(0);
+  const uid = useId();
   const r = job.result!,
     original = API + "/media/" + job.media_id + "/source",
     artifact = API + "/jobs/" + job.id + "/annotated";
@@ -116,19 +117,21 @@ export default function Results({ job }: {
     </div>
     {r.inference_ms != null && <p>Preprocessing {r.pre_ms?.toFixed(1)} ms · Inference {r.inference_ms.toFixed(1)} ms · Postprocessing {r.post_ms?.toFixed(1)} ms</p>}
     {r.detections && <p>{labels.map(label=>label+" × "+all.filter(d=>d.label===label).length).join(" · ") || "No detections"}</p>}
-    {labels.length > 0 && <label>Filter classes<select className="input" value={filter} onChange={e => set(e.target.value)}>
+    {labels.length > 0 && <label>Filter classes<select className="input" id={uid + "classes"} name="class_filter" value={filter} onChange={e => set(e.target.value)}>
       <option value="">All classes</option>
       {labels.map(x => <option key={x}>{x}</option>)}
     </select>
     </label>}
     {r.regions && <div className="columns">
-      <label>Region<select className="input" value={filter} onChange={e => set(e.target.value)}>
+      <label>Region<select className="input" id={uid + "region"} name="region_filter" value={filter} onChange={e => set(e.target.value)}>
         <option value="">All regions</option>
         {r.regions.map(p => <option key={p.color} value={p.color}>{p.label} · {p.pixels} pixels</option>)}
       </select>
       </label>
       <label>Mask opacity · {Math.round(opacity * 100)}%<input
         className="input"
+        id={uid + "opacity"}
+        name="mask_opacity"
         type="range"
         min={0}
         step={.01}
@@ -163,6 +166,8 @@ export default function Results({ job }: {
         </p>
         <label>Frame {index + 1} · {r.frames[index].time.toFixed(2)} s<input
           className="input"
+          id={uid + "frame"}
+          name="frame"
           type="range"
           min={0}
           max={r.frames.length - 1}

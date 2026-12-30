@@ -1,7 +1,7 @@
-// Subscription cost alerts at $1, $3 and $5 (docs/cloud-deployment.md, "Cost controls").
+// Subscription cost alerts at 20%, 60% and 100% of the approved billing-currency amount (docs/cloud-deployment.md, "Cost controls").
 //
 //   az deployment sub create -l swedencentral -f deploy/azure/budget.bicep \
-//     -p contactEmail=<address> startDate=<first day of the current month>T00:00:00Z
+//     -p amount=<approved-integer> contactEmail=<address> startDate=<first day of the current month>T00:00:00Z
 //
 // A budget only sends email. It never stops or deletes anything: it is NOT a spending cap.
 // The hard stop is the Azure for Students spending limit, which must stay enabled (never
@@ -15,8 +15,9 @@ param contactEmail string
 @description('First day of the current month, e.g. 2027-01-01T00:00:00Z (Azure requires the 1st).')
 param startDate string
 
-@description('Monthly amount in the billing currency (USD for this subscription). Alerts are percentages of it.')
-param amount int = 5
+@description('Monthly amount in the billing currency (INR on the reviewed subscription). Alerts are percentages of it.')
+@minValue(1)
+param amount int
 
 resource budget 'Microsoft.Consumption/budgets@2023-11-01' = {
   name: 'visioniq-monthly'
@@ -26,31 +27,31 @@ resource budget 'Microsoft.Consumption/budgets@2023-11-01' = {
     timeGrain: 'Monthly'
     timePeriod: { startDate: startDate }
     notifications: {
-      actual1usd: {
+      actual20Percent: {
         enabled: true
         operator: 'GreaterThanOrEqualTo'
-        threshold: 20 // $1 of $5
+        threshold: 20
         thresholdType: 'Actual'
         contactEmails: [contactEmail]
       }
-      actual3usd: {
+      actual60Percent: {
         enabled: true
         operator: 'GreaterThanOrEqualTo'
-        threshold: 60 // $3 of $5
+        threshold: 60
         thresholdType: 'Actual'
         contactEmails: [contactEmail]
       }
-      actual5usd: {
+      actual100Percent: {
         enabled: true
         operator: 'GreaterThanOrEqualTo'
-        threshold: 100 // $5 of $5
+        threshold: 100
         thresholdType: 'Actual'
         contactEmails: [contactEmail]
       }
-      forecast5usd: {
+      forecast100Percent: {
         enabled: true
         operator: 'GreaterThanOrEqualTo'
-        threshold: 100 // the month is on course to reach $5
+        threshold: 100 // the month is on course to reach the budget
         thresholdType: 'Forecasted'
         contactEmails: [contactEmail]
       }
